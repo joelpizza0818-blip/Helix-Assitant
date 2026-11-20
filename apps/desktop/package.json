@@ -16,10 +16,11 @@
     "build:linux": "npm run build:app && electron-builder --linux --publish never",
     "build:mac": "npm run build:app && electron-builder --mac --arm64 --publish never",
     "preview": "vite preview",
-    "test": "cross-env TS_NODE_PROJECT=tsconfig.test.json node --test --test-force-exit --require ts-node/register renderer/src/components/FloatingUI/mentionAutocomplete.test.ts renderer/src/components/FloatingUI/skillMentions.test.ts renderer/src/components/FloatingUI/floatingInputBehavior.test.ts renderer/src/components/FloatingUI/taskExecutionSummary.test.ts renderer/src/components/FloatingUI/attachmentFiles.test.ts renderer/src/components/FloatingUI/installedLocalModels.test.ts renderer/src/components/Toolbox/sections/MCPSection.test.ts renderer/src/components/Toolbox/sections/ComputerSection.test.ts renderer/src/components/Toolbox/sections/developerTerminalInput.test.ts renderer/src/hooks/conversationHistory.test.ts renderer/src/lib/userError.test.ts electron/websocket-auth.test.ts electron/browser-extension-bridge.test.ts electron/capability-manager.test.ts electron/docker-desktop-manager.test.ts electron/desktop-app-catalog.test.ts electron/media-permissions.test.ts electron/mobile-relay-client.test.ts electron/gesture-window-sequence.test.ts electron/developer-terminal.test.ts electron/storage-paths.test.ts electron/sandbox-runner.test.ts",
+    "test": "cross-env TS_NODE_PROJECT=tsconfig.test.json node --test --test-force-exit --require ts-node/register renderer/src/components/FloatingUI/mentionAutocomplete.test.ts renderer/src/components/FloatingUI/skillMentions.test.ts renderer/src/components/FloatingUI/floatingInputBehavior.test.ts renderer/src/components/FloatingUI/taskExecutionSummary.test.ts renderer/src/components/FloatingUI/attachmentFiles.test.ts renderer/src/components/FloatingUI/installedLocalModels.test.ts renderer/src/components/Toolbox/sections/MCPSection.test.ts renderer/src/components/Toolbox/sections/ComputerSection.test.ts renderer/src/components/Toolbox/sections/developerTerminalInput.test.ts renderer/src/hooks/conversationHistory.test.ts renderer/src/lib/userError.test.ts electron/websocket-auth.test.ts electron/browser-extension-bridge.test.ts electron/capability-manager.test.ts electron/docker-desktop-manager.test.ts electron/desktop-app-catalog.test.ts electron/media-permissions.test.ts electron/mobile-relay-client.test.ts electron/gesture-window-sequence.test.ts electron/developer-terminal.test.ts electron/storage-paths.test.ts electron/sandbox-runner.test.ts renderer/src/components/AgentPanel/SubagentAvatar.test.ts",
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit"
   },
   "dependencies": {
+    "@blobatar/react": "^2.7.0",
     "@codemirror/lang-css": "^6.3.1",
     "@codemirror/lang-html": "^6.4.12",
     "@codemirror/lang-javascript": "^6.2.5",
@@ -34,6 +35,7 @@
     "@uiw/react-codemirror": "^4.25.12",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
+    "blobatar": "^2.7.0",
     "electron-updater": "^6.8.9",
     "qrcode.react": "^4.2.0",
     "react": "^18.2.0",

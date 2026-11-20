@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
 import type { AgentLifecycleEvent, AgentMessage } from '../../types/global'
 import { skillMentionPlugin, workflowMentionPlugin } from './skillMentions'
+import { SubagentAvatar } from '../AgentPanel/SubagentAvatar'
 import './MessageBubble.css'
 
 interface Props {
@@ -305,6 +306,7 @@ export default function MessageBubble({
             <ul>
               {childAgents.map((agent) => (
                 <li key={agent.agent_id}>
+                  <SubagentAvatar name={agent.role ?? agent.agent_id} size={18} />
                   <span>
                     {agent.role ?? 'agent'} · {agent.status ?? 'queued'}
                   </span>

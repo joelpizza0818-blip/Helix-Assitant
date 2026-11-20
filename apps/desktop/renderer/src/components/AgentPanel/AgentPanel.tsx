@@ -9,6 +9,7 @@ import type {
   UserMemory,
 } from '../../types/global'
 import { getUserFacingError } from '../../lib/userError'
+import { SubagentAvatar, getSubagentColor } from './SubagentAvatar'
 import './AgentPanel.css'
 
 type ChatTurn = { role: 'user' | 'assistant'; content: string }
@@ -23,7 +24,7 @@ const EMPTY_PROFILE_DRAFT: ProfileDraft = {
   role: 'research',
   description: '',
   capabilities: '',
-  color: '#ee6018',
+  color: getSubagentColor('New Agent'),
   instructions: '',
   allowed_tools: '',
   max_iterations: 10,
@@ -31,12 +32,13 @@ const EMPTY_PROFILE_DRAFT: ProfileDraft = {
 }
 
 function toProfileDraft(profile: AgentProfile): ProfileDraft {
+  const effectiveColor = getSubagentColor(profile.name, profile.color)
   return {
     name: profile.name,
     role: profile.role,
     description: profile.description,
     capabilities: profile.capabilities.join(', '),
-    color: profile.color,
+    color: effectiveColor,
     instructions: profile.instructions,
     allowed_tools: profile.allowed_tools.join(', '),
     max_iterations: profile.max_iterations,
@@ -318,12 +320,13 @@ export default function AgentPanel() {
   const saveProfile = async (event: FormEvent) => {
     event.preventDefault()
     if (savingProfile) return
+    const effectiveColor = getSubagentColor(profileDraft.name.trim(), profileDraft.color)
     const profile: AgentProfileDraft = {
       name: profileDraft.name.trim(),
       role: profileDraft.role,
       description: profileDraft.description.trim(),
       capabilities: profileDraft.capabilities.split(',').map((item) => item.trim()).filter(Boolean),
-      color: profileDraft.color,
+      color: effectiveColor,
       instructions: profileDraft.instructions.trim(),
       allowed_tools: profileDraft.allowed_tools.split(',').map((item) => item.trim()).filter(Boolean),
       max_iterations: profileDraft.max_iterations,
@@ -355,7 +358,8 @@ export default function AgentPanel() {
 
   const createProfile = () => {
     setEditingProfileId(null)
-    setProfileDraft(EMPTY_PROFILE_DRAFT)
+    const defaultColor = getSubagentColor('Subagent')
+    setProfileDraft({ ...EMPTY_PROFILE_DRAFT, color: defaultColor })
     setProfileEditorOpen(true)
   }
 
@@ -531,24 +535,27 @@ export default function AgentPanel() {
               ].map(([label, items]) => (
                 <section key={label as string} className="agent-routing__agent-column">
                   <h3>{label as string}</h3>
-                  {(items as AgentProfile[]).map((profile) => (
-                    <button
-                      type="button"
-                      key={profile.profile_id}
-                      className={profile.profile_id === selectedProfile.profile_id ? 'is-selected' : ''}
-                      style={{ '--agent-color': profile.color } as React.CSSProperties}
-                      onClick={() => setSelectedId(profile.profile_id)}
-                    >
-                      <span className="agent-routing__target-mark">{profile.name.slice(0, 1)}</span>
-                      <span>
-                        <strong>{profile.name}</strong>
-                        <small>{profile.role}</small>
-                        <small>{profile.model_route?.provider === provider
-                          ? `Key ${profile.model_route.key_slot + 1}`
-                          : 'No key assigned'}</small>
-                      </span>
-                    </button>
-                  ))}
+                  {(items as AgentProfile[]).map((profile) => {
+                    const profileColor = getSubagentColor(profile.name, profile.color)
+                    return (
+                      <button
+                        type="button"
+                        key={profile.profile_id}
+                        className={profile.profile_id === selectedProfile.profile_id ? 'is-selected' : ''}
+                        style={{ '--agent-color': profileColor } as React.CSSProperties}
+                        onClick={() => setSelectedId(profile.profile_id)}
+                      >
+                        <SubagentAvatar name={profile.name} color={profileColor} size={28} />
+                        <span>
+                          <strong>{profile.name}</strong>
+                          <small>{profile.role}</small>
+                          <small>{profile.model_route?.provider === provider
+                            ? `Key ${profile.model_route.key_slot + 1}`
+                            : 'No key assigned'}</small>
+                        </span>
+                      </button>
+                    )
+                  })}
                 </section>
               ))}
             </div>
@@ -610,15 +617,16 @@ export default function AgentPanel() {
                 const progress = current?.status === 'completed'
                   ? 100
                   : Math.max(0, Math.min(100, current?.progress ?? 0))
+                const agentColor = getSubagentColor(profile.name, profile.color)
                 return (
                   <button
                     type="button"
                     key={profile.profile_id}
                     className={`agent-profile ${selectedId === profile.profile_id ? 'is-selected' : ''}`}
-                    style={{ '--agent-color': profile.color } as React.CSSProperties}
+                    style={{ '--agent-color': agentColor } as React.CSSProperties}
                     onClick={() => setSelectedId(profile.profile_id)}
                   >
-                    <span className="agent-profile__avatar">{profile.name.slice(0, 1)}</span>
+                    <SubagentAvatar name={profile.name} color={agentColor} size={36} />
                     <span className="agent-profile__details">
                       <span className="agent-profile__name">{profile.name}</span>
                       <span className="agent-profile__role" title={profile.description}>{profile.role}</span>
@@ -649,7 +657,17 @@ export default function AgentPanel() {
               </div>
               <label>
                 Name
-                <input required minLength={2} maxLength={40} value={profileDraft.name} onChange={(event) => setProfileDraft({ ...profileDraft, name: event.target.value })} />
+                <input
+                  required
+                  minLength={2}
+                  maxLength={40}
+                  value={profileDraft.name}
+                  onChange={(event) => {
+                    const newName = event.target.value
+                    const syncedColor = getSubagentColor(newName, profileDraft.color)
+                    setProfileDraft({ ...profileDraft, name: newName, color: syncedColor })
+                  }}
+                />
               </label>
               <label>
                 Specialty
@@ -669,8 +687,38 @@ export default function AgentPanel() {
               </label>
               <label>
                 Color
-                <input type="color" value={profileDraft.color} onChange={(event) => setProfileDraft({ ...profileDraft, color: event.target.value })} />
+                <div className="agent-color-picker-row">
+                  <input
+                    type="color"
+                    value={profileDraft.color}
+                    onChange={(event) => setProfileDraft({ ...profileDraft, color: event.target.value })}
+                  />
+                  <button
+                    type="button"
+                    className="agent-color-sync-btn"
+                    onClick={() => {
+                      const autoColor = getSubagentColor(profileDraft.name || 'subagent')
+                      setProfileDraft({ ...profileDraft, color: autoColor })
+                    }}
+                    title="Sincronizar color con icono Blobatar"
+                  >
+                    🎲 Sincronizar con icono
+                  </button>
+                </div>
               </label>
+              <div className="agent-editor-preview">
+                <SubagentAvatar
+                  name={profileDraft.name || 'Subagent'}
+                  color={profileDraft.color}
+                  size={46}
+                />
+                <div className="agent-editor-preview__meta">
+                  <span className="agent-editor-preview__title">{profileDraft.name || 'Subagente'}</span>
+                  <span className="agent-editor-preview__color" style={{ color: profileDraft.color }}>
+                    Color de icono: {profileDraft.color}
+                  </span>
+                </div>
+              </div>
               <label>
                 Allowed tools (comma-separated)
                 <input
@@ -710,10 +758,12 @@ export default function AgentPanel() {
                 <button type="button" onClick={() => setProfileEditorOpen(false)} disabled={savingProfile}>Cancel</button>
               </div>
             </form>
-          ) : selectedProfile ? (
+          ) : selectedProfile ? (() => {
+            const selectedColor = getSubagentColor(selectedProfile.name, selectedProfile.color)
+            return (
             <>
-              <div className="agent-detail__identity" style={{ '--agent-color': selectedProfile.color } as React.CSSProperties}>
-                <span className="agent-profile__avatar">{selectedProfile.name.slice(0, 1)}</span>
+              <div className="agent-detail__identity" style={{ '--agent-color': selectedColor } as React.CSSProperties}>
+                <SubagentAvatar name={selectedProfile.name} color={selectedColor} size={50} />
                 <div>
                   <h2>{selectedProfile.name}</h2>
                   <p>{selectedProfile.description}</p>
@@ -809,7 +859,16 @@ export default function AgentPanel() {
                   )}
                   {selectedTurns.map((turn, index) => (
                     <div className={`agent-chat__message is-${turn.role}`} key={`${index}-${turn.role}`}>
-                      <span>{turn.role === 'user' ? 'You' : selectedProfile.name}</span>
+                      <span>
+                        {turn.role === 'user' ? (
+                          'You'
+                        ) : (
+                          <span className="agent-chat__author">
+                            <SubagentAvatar name={selectedProfile.name} color={selectedColor} size={18} />
+                            {selectedProfile.name}
+                          </span>
+                        )}
+                      </span>
                       <p>{turn.content}</p>
                     </div>
                   ))}
@@ -845,7 +904,8 @@ export default function AgentPanel() {
                 </form>
               </div>
             </>
-          ) : (
+            )
+          })() : (
             <div className="agent-panel__empty">Select a teammate to inspect their work or start a direct chat.</div>
           )}
         </section>

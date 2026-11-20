@@ -1,6 +1,7 @@
 import React from 'react'
 import type { TaskDefinition } from '../../types/global'
 import { getExecutionSummary, safeInputSummary, safeResult, safeSummaryText, safeToolCall } from './taskExecutionSummary'
+import { SubagentAvatar } from '../AgentPanel/SubagentAvatar'
 import './TaskStatusBar.css'
 
 interface Props {
@@ -63,7 +64,7 @@ export default function TaskStatusBar({
                 {subagents.map((sub) => (
                   <div className="subagent-process-card" key={sub.id}>
                     <div className="subagent-process-card__header">
-                      <span className="subagent-process-card__dot" />
+                      <SubagentAvatar name={sub.name || sub.role || 'subagent'} size={18} />
                       <span className="subagent-process-card__name">
                         {sub.name || (sub.role ? `Subagente · ${sub.role}` : 'Subagente')}
                       </span>
