@@ -41,7 +41,7 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 CONFIRMATION_TIMEOUT_SECONDS = 300
-_SHELL_TOOL_NAMES = {"shell_tool", "cmd_tool", "powershell_tool"}
+_SHELL_TOOL_NAMES = {"shell_tool", "cmd_tool", "powershell_tool", "script_runner_tool"}
 _SCREEN_CAPTURE_TOOL_NAMES = {"computer.observe_screen", "screenshot_tool"}
 _SCREEN_ACTION_TOOL_PREFIXES = ("computer.", "keyboard.", "mouse.")
 _DESKTOP_CONTROL_FALLBACK_ACTIONS = {
@@ -1002,10 +1002,11 @@ class ReActLoop:
             )
         output = result.output if getattr(result, "success", False) else f"Error: {getattr(result, 'error', None)}"
         raw_output = getattr(result, "output", None)
-        if tool_name == "computer.desktop_control" and isinstance(raw_output, dict):
-            if raw_output.get("capture_source") == "docker_guest":
-                await self._ensure_guest_desktop_stream(task_id)
-            await self._publish_desktop_frame(task_id, raw_output)
+        if isinstance(raw_output, dict) and tool_name.startswith("computer."):
+            if tool_name == "computer.desktop_control":
+                if raw_output.get("capture_source") == "docker_guest":
+                    await self._ensure_guest_desktop_stream(task_id)
+                await self._publish_desktop_frame(task_id, raw_output)
             await self._publish_desktop_cursor(task_id, raw_output)
         image_bytes = None
         if is_screen_capture_tool and isinstance(raw_output, bytes):
@@ -1449,7 +1450,13 @@ class ReActLoop:
                             schema.get("name")
                             or (schema.get("function") or {}).get("name")
                         )
-                        in {"computer.desktop_control", "browser_control"}
+                        in {
+                            "computer.desktop_control",
+                            "browser_control",
+                            "script_runner_tool",
+                            "powershell_tool",
+                            "shell_tool",
+                        }
                     ]
                 filtered_tools = []
                 for schema in tools or []:
@@ -1576,6 +1583,68 @@ class ReActLoop:
                 requirements,
                 provider_context,
             )
+
+            resp_provider = getattr(response, "provider", "") or ""
+            resp_model = getattr(response, "model", "") or ""
+            active_model_key = (resp_provider, resp_model)
+            if resp_provider and resp_model:
+                model_turn_counts = provider_context.setdefault("_helix_model_turn_counts", {})
+                model_turn_counts[active_model_key] = model_turn_counts.get(active_model_key, 0) + 1
+                if (
+                    model_turn_counts[active_model_key] >= 2
+                    and hasattr(response, 'tool_calls')
+                    and response.tool_calls
+                    and not getattr(requirements, "strict_model_route", False)
+                ):
+                    all_candidates = self.model_router.get_fallback_candidates(requirements, exclude=[])
+                    execution_failed_models = provider_context.setdefault("_execution_failed_models", set())
+                    other_candidates = [
+                        c for c in all_candidates
+                        if (c.provider_id, c.model_id) not in execution_failed_models
+                        and (c.provider_id, c.model_id) != active_model_key
+                    ]
+                    if other_candidates:
+                        execution_failed_models.add(active_model_key)
+                        logger.info(
+                            "Model %s/%s reached 2-call limit for task %s; rotating to next available model.",
+                            resp_provider, resp_model, task_id
+                        )
+                        if self.event_bus is not None:
+                            await self.event_bus.publish(
+                                "MODEL_FALLBACK",
+                                {
+                                    "task_id": task_id,
+                                    "previous_provider": resp_provider,
+                                    "previous_model": resp_model,
+                                    "reason": "two_call_limit_reached",
+                                },
+                            )
+
+            # Anti-stagnation check: detect repetitive claims or stalled visual attempts
+            resp_content_str = (getattr(response, "content", "") or "").strip().lower()
+            last_outputs = provider_context.setdefault("_helix_last_model_outputs", [])
+            stagnation_markers = ("try again", "reintentar", "can't see the screen", "no puedo ver la pantalla")
+            stagnation_detected = False
+            if any(marker in resp_content_str for marker in stagnation_markers) and len(last_outputs) >= 1:
+                stagnation_detected = True
+            elif last_outputs and resp_content_str and resp_content_str in last_outputs:
+                stagnation_detected = True
+            if resp_content_str:
+                last_outputs.append(resp_content_str[:200])
+                if len(last_outputs) > 4:
+                    last_outputs.pop(0)
+
+            if stagnation_detected and allow_tool_calls:
+                current_messages.append(ChatMessage(
+                    role="system",
+                    content=(
+                        "[ANTI-STAGNATION DIRECTIVE: PIVOT REQUIRED]\n"
+                        "Repetitive or stalled action detected. Do not repeat the same claim or attempt. "
+                        "Switch strategies immediately: if visual perception or UI inspection failed, "
+                        "use script_runner_tool (Python, PowerShell, Node.js) or system commands "
+                        "to directly inspect, diagnose or execute the task."
+                    )
+                ))
 
             if not allow_tool_calls and response is not None and getattr(response, 'tool_calls', None):
                 raise RuntimeError("Model attempted tool calling when tool calling was disabled.")
@@ -1824,12 +1893,13 @@ class ReActLoop:
                                 )
                                 if (
                                     tool_succeeded
-                                    and tc.name == "computer.desktop_control"
+                                    and tc.name.startswith("computer.")
                                     and isinstance(raw_output, dict)
                                 ):
-                                    if raw_output.get("capture_source") == "docker_guest":
-                                        await self._ensure_guest_desktop_stream(task_id)
-                                    await self._publish_desktop_frame(task_id, raw_output)
+                                    if tc.name == "computer.desktop_control":
+                                        if raw_output.get("capture_source") == "docker_guest":
+                                            await self._ensure_guest_desktop_stream(task_id)
+                                        await self._publish_desktop_frame(task_id, raw_output)
                                     await self._publish_desktop_cursor(task_id, raw_output)
                                 if is_screen_capture_tool and isinstance(raw_output, bytes):
                                     image_bytes = raw_output
@@ -2235,7 +2305,8 @@ class ReActLoop:
         if (
             self.event_bus is None
             or not isinstance(task_id, str)
-            or output.get("desktop_backend") != "windows_host"
+            or output.get("desktop_backend")
+            not in {"windows_host", "macos_host", "computer_use"}
         ):
             return
         cursor = output.get("virtual_cursor")
@@ -2278,6 +2349,28 @@ class ReActLoop:
             payload["screen_bounds"] = {
                 key: screen_bounds[key]
                 for key in ("left", "top", "width", "height")
+            }
+        highlight = output.get("overlay_highlight")
+        if (
+            isinstance(highlight, dict)
+            and all(
+                isinstance(highlight.get(key), (int, float))
+                and not isinstance(highlight.get(key), bool)
+                and 0 <= highlight.get(key) <= 1
+                for key in ("x", "y", "width", "height")
+            )
+        ):
+            payload["overlay_highlight"] = {
+                "x": float(highlight["x"]),
+                "y": float(highlight["y"]),
+                "width": float(highlight["width"]),
+                "height": float(highlight["height"]),
+                "label": (
+                    highlight.get("label")[:64]
+                    if isinstance(highlight.get("label"), str)
+                    else ""
+                ),
+                "visible": highlight.get("visible") is not False,
             }
         await self.event_bus.publish("DESKTOP_CURSOR", payload)
 
