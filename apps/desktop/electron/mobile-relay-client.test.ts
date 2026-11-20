@@ -365,3 +365,61 @@ test('registers the Desktop, approves pairing, and routes messages to one device
     rmSync(configDirectory, { recursive: true, force: true })
   }
 })
+
+test('supports asynchronous credential encryption and decryption', async () => {
+  const configDirectory = mkdtempSync(path.join(tmpdir(), 'helix-mobile-relay-async-'))
+  const configPath = path.join(configDirectory, 'relay.json')
+  let encryptedWithAsync = false
+  let decryptedWithAsync = false
+
+  const client = new MobileRelayClient(configPath, {
+    approvePairing: async () => true,
+    receiveMobileText: async () => true,
+    getMobileSkillSuggestions: async () => [],
+    receiveMobileConfirmation: async () => true,
+    queryMobileSubagent: async () => ({}),
+    receiveMobileVoice: () => true,
+  }, {
+    encrypt: async (value) => {
+      encryptedWithAsync = true
+      return Buffer.from(value).toString('base64')
+    },
+    decrypt: async (value) => {
+      decryptedWithAsync = true
+      return Buffer.from(value, 'base64').toString('utf8')
+    },
+  })
+
+  const clientAccessor = client as unknown as {
+    writeCredentials: (credentials: {
+      workerApiUrl: string
+      roomId: string
+      desktopCredential: string
+    }) => Promise<void>
+    readCredentials: () => Promise<{
+      workerApiUrl: string
+      roomId: string
+      desktopCredential: string
+    } | null>
+  }
+
+  try {
+    await clientAccessor.writeCredentials({
+      workerApiUrl: 'https://relay.helix.example',
+      roomId: 'room_12345678901234567890',
+      desktopCredential: 'token_1234567890123456789012345678901234567890',
+    })
+    assert.equal(encryptedWithAsync, true)
+
+    const readBack = await clientAccessor.readCredentials()
+    assert.equal(decryptedWithAsync, true)
+    assert.deepEqual(readBack, {
+      workerApiUrl: 'https://relay.helix.example',
+      roomId: 'room_12345678901234567890',
+      desktopCredential: 'token_1234567890123456789012345678901234567890',
+    })
+  } finally {
+    client.close()
+    rmSync(configDirectory, { recursive: true, force: true })
+  }
+})

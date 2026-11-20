@@ -50,8 +50,8 @@ interface RelayCredentials {
 }
 
 interface CredentialProtector {
-  encrypt: (value: string) => string
-  decrypt: (value: string) => string
+  encrypt: (value: string) => string | Promise<string>
+  decrypt: (value: string) => string | Promise<string>
 }
 
 interface PairingInvitation {
@@ -158,12 +158,12 @@ export class MobileRelayClient {
   }
 
   async initialize(defaultWorkerApiUrl = ''): Promise<void> {
-    const stored = this.readCredentials()
+    const stored = await this.readCredentials()
     if (stored) {
       this.credentials = stored
     } else if (defaultWorkerApiUrl.trim()) {
       const credentials = this.createCredentials(defaultWorkerApiUrl)
-      this.writeCredentials(credentials)
+      await this.writeCredentials(credentials)
       this.credentials = credentials
     } else {
       return
@@ -192,7 +192,7 @@ export class MobileRelayClient {
     this.disconnectSocket()
     this.closing = false
     const credentials = this.createCredentials(workerApiUrl)
-    this.writeCredentials(credentials)
+    await this.writeCredentials(credentials)
     this.credentials = credentials
     await this.registerRoom()
     await this.openSocket()
@@ -296,7 +296,7 @@ export class MobileRelayClient {
     }
   }
 
-  private readCredentials(): RelayCredentials | null {
+  private async readCredentials(): Promise<RelayCredentials | null> {
     let raw: string
     try {
       raw = fs.readFileSync(this.configPath, 'utf8')
@@ -319,7 +319,7 @@ export class MobileRelayClient {
     ) {
       throw new Error('The saved mobile relay credentials are invalid.')
     }
-    const desktopCredential = this.credentialProtector.decrypt(parsed.desktopCredentialCiphertext)
+    const desktopCredential = await this.credentialProtector.decrypt(parsed.desktopCredentialCiphertext)
     if (!TOKEN_PATTERN.test(desktopCredential)) {
       throw new Error('The saved mobile relay credential could not be decrypted.')
     }
@@ -330,12 +330,13 @@ export class MobileRelayClient {
     }
   }
 
-  private writeCredentials(credentials: RelayCredentials): void {
+  private async writeCredentials(credentials: RelayCredentials): Promise<void> {
     fs.mkdirSync(path.dirname(this.configPath), { recursive: true })
+    const ciphertext = await this.credentialProtector.encrypt(credentials.desktopCredential)
     fs.writeFileSync(this.configPath, JSON.stringify({
       workerApiUrl: credentials.workerApiUrl,
       roomId: credentials.roomId,
-      desktopCredentialCiphertext: this.credentialProtector.encrypt(credentials.desktopCredential),
+      desktopCredentialCiphertext: ciphertext,
     }, null, 2), {
       encoding: 'utf8',
       mode: 0o600,

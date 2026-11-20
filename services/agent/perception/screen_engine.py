@@ -9,6 +9,29 @@ _MAX_WINDOW_CAPTURE_PIXELS = 40_000_000
 _PW_RENDERFULLCONTENT = 2
 
 
+def _print_window(win32gui, hwnd: int, hdc: int, flags: int) -> bool:
+    """Renderiza una ventana; usa ctypes si pywin32 no expone PrintWindow."""
+    try:
+        return bool(win32gui.PrintWindow(hwnd, hdc, flags))
+    except AttributeError:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        user32.PrintWindow.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_uint,
+        ]
+        user32.PrintWindow.restype = ctypes.c_bool
+        return bool(
+            user32.PrintWindow(
+                ctypes.c_void_p(hwnd),
+                ctypes.c_void_p(hdc),
+                ctypes.c_uint(flags),
+            )
+        )
+
+
 class ScreenEngine:
     def __init__(self):
         self._watch_task = None
@@ -162,7 +185,8 @@ class ScreenEngine:
             bitmap = win32ui.CreateBitmap()
             bitmap.CreateCompatibleBitmap(source_dc, width, height)
             memory_dc.SelectObject(bitmap)
-            if not win32gui.PrintWindow(
+            if not _print_window(
+                win32gui,
                 hwnd,
                 memory_dc.GetSafeHdc(),
                 _PW_RENDERFULLCONTENT,

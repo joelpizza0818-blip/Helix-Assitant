@@ -219,6 +219,16 @@ export interface HelixAPI {
   createVersionBackup: (accessToken: string, version: string) => Promise<AdminBackup>
   getAdminLogs: (accessToken: string) => Promise<{ success: boolean; logs: string[]; logPath: string; agentLogPath?: string; totalCount: number }>
   clearAdminLogs: (accessToken: string) => Promise<{ success: boolean }>
+  openCodePreview: (payload: { html: string; title?: string }) => Promise<{ success: boolean; error?: string }>
+  runSandboxCode: (payload: { language: string; code: string; timeoutMs?: number }) => Promise<{
+    exitCode: number
+    stdout: string
+    stderr: string
+    durationMs: number
+    language: string
+    timedOut: boolean
+    error?: string
+  }>
 }
 
 export interface AdminBackup { version: string; createdAt: string; currentVersion: string | null; synced?: boolean; syncError?: string }
@@ -563,6 +573,7 @@ export interface AgentMessage {
   provider?: ProviderID
   tool_name?: string
   streaming?: boolean
+  thinking?: string
   attachments?: ChatAttachment[]
   task_id?: string
 }

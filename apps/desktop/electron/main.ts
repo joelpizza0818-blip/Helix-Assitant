@@ -42,10 +42,12 @@ import {
   buildCursorUpdateScript,
   buildDesktopCursorHtml,
   cursorPointInDisplay,
+  highlightRectInDisplay,
   matchDisplayForScreenBounds,
   parseDesktopCursorEvent,
   type DesktopCursorState,
 } from './desktop-cursor-overlay'
+import { executeSandboxScript } from './sandbox-runner'
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
 const checkoutName = isDev
@@ -101,6 +103,7 @@ let agentsWindow: BrowserWindow | null = null
 let desktopPreviewWindow: BrowserWindow | null = null
 let desktopControlIndicatorWindow: BrowserWindow | null = null
 let desktopCursorWindow: BrowserWindow | null = null
+let codePreviewWindow: BrowserWindow | null = null
 let desktopCursorDisplayId: number | null = null
 let desktopCursorReady = false
 let pendingDesktopCursor: DesktopCursorState | null = null
@@ -220,8 +223,11 @@ function applyDesktopCursorState(
   const overlay = desktopCursorWindow
   if (!overlay || overlay.isDestroyed() || !desktopCursorReady) return
   const point = cursorPointInDisplay(display, state.screenBounds, state.cursor)
+  const highlightRect = state.highlight
+    ? highlightRectInDisplay(display, state.screenBounds, state.highlight)
+    : null
   void overlay.webContents
-    .executeJavaScript(buildCursorUpdateScript(state, point), true)
+    .executeJavaScript(buildCursorUpdateScript(state, point, highlightRect), true)
     .catch((error: unknown) => {
       console.error('[Main] Could not update the desktop cursor overlay:', error)
     })
@@ -303,7 +309,7 @@ function ensureDesktopCursorWindow(display: Electron.Display): BrowserWindow {
 
 function updateDesktopCursorOverlay(payload: unknown): void {
   const state = parseDesktopCursorEvent(payload)
-  if (!state || !state.cursor.visible) {
+  if (!state || (!state.cursor.visible && !state.highlight)) {
     hideDesktopCursorOverlay()
     return
   }
@@ -768,6 +774,40 @@ function showDesktopPreviewWindow(): void {
   desktopPreviewWindow.show()
 }
 
+function openCodePreviewWindow(html: string, title?: string): void {
+  const area = screen.getPrimaryDisplay().workArea
+  if (!codePreviewWindow || codePreviewWindow.isDestroyed()) {
+    const width = Math.min(1280, Math.floor(area.width * 0.88))
+    const height = Math.min(880, Math.floor(area.height * 0.88))
+    codePreviewWindow = new BrowserWindow({
+      width,
+      height,
+      x: area.x + Math.floor((area.width - width) / 2),
+      y: area.y + Math.floor((area.height - height) / 2),
+      title: title || 'HELIX - Visual Code Preview',
+      icon: APP_ICON_PATH,
+      autoHideMenuBar: true,
+      backgroundColor: '#0f172a',
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    })
+    const preview = codePreviewWindow
+    preview.on('closed', () => {
+      if (codePreviewWindow === preview) {
+        codePreviewWindow = null
+      }
+    })
+  }
+  const encodedHtml = Buffer.from(html, 'utf-8').toString('base64')
+  void codePreviewWindow.loadURL(`data:text/html;charset=utf-8;base64,${encodedHtml}`)
+  if (codePreviewWindow.isMinimized()) codePreviewWindow.restore()
+  codePreviewWindow.show()
+  codePreviewWindow.focus()
+}
+
 function createConfirmationWindow(): BrowserWindow {
   const { x, y, width } = screen.getPrimaryDisplay().workArea
   const win = new BrowserWindow({
@@ -1132,17 +1172,31 @@ function setupIPC(): void {
       return ipcBridge.sendMobileVoiceMessage(deviceId, voiceType, payload)
     },
   }, {
-    encrypt: (value) => {
-      if (!safeStorage.isEncryptionAvailable()) {
+    encrypt: async (value) => {
+      const isAvailable = typeof safeStorage.isAsyncEncryptionAvailable === 'function'
+        ? await safeStorage.isAsyncEncryptionAvailable()
+        : safeStorage.isEncryptionAvailable()
+      if (!isAvailable) {
         throw new Error('Secure operating-system storage is unavailable for the mobile relay credential.')
       }
-      return safeStorage.encryptString(value).toString('base64')
+      const encrypted = typeof safeStorage.encryptStringAsync === 'function'
+        ? await safeStorage.encryptStringAsync(value)
+        : safeStorage.encryptString(value)
+      return encrypted.toString('base64')
     },
-    decrypt: (value) => {
-      if (!safeStorage.isEncryptionAvailable()) {
+    decrypt: async (value) => {
+      const isAvailable = typeof safeStorage.isAsyncEncryptionAvailable === 'function'
+        ? await safeStorage.isAsyncEncryptionAvailable()
+        : safeStorage.isEncryptionAvailable()
+      if (!isAvailable) {
         throw new Error('Secure operating-system storage is unavailable for the mobile relay credential.')
       }
-      return safeStorage.decryptString(Buffer.from(value, 'base64'))
+      const buffer = Buffer.from(value, 'base64')
+      if (typeof safeStorage.decryptStringAsync === 'function') {
+        const decrypted = await safeStorage.decryptStringAsync(buffer)
+        return typeof decrypted === 'string' ? decrypted : decrypted.result
+      }
+      return safeStorage.decryptString(buffer)
     },
   })
 
@@ -1346,6 +1400,33 @@ function setupIPC(): void {
   ipcMain.handle('helix:restore-clipboard-item', async (_event, id: string) => {
     if (typeof id !== 'string') throw new TypeError('Clipboard history item ID must be a string.')
     await clipboardHistory?.restore(id)
+  })
+
+  ipcMain.handle('helix:open-code-preview', async (_event, payload: { html: string; title?: string }) => {
+    if (!payload || typeof payload.html !== 'string') {
+      return { success: false, error: 'HTML inválido o ausente' }
+    }
+    try {
+      openCodePreviewWindow(payload.html, payload.title)
+      return { success: true }
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  ipcMain.handle('helix:run-sandbox-code', async (_event, payload: { language: string; code: string; timeoutMs?: number }) => {
+    if (!payload || typeof payload.code !== 'string' || typeof payload.language !== 'string') {
+      return {
+        exitCode: -1,
+        stdout: '',
+        stderr: 'Parámetros inválidos para ejecución en sandbox',
+        durationMs: 0,
+        language: payload?.language || 'unknown',
+        timedOut: false,
+        error: 'Invalid payload',
+      }
+    }
+    return executeSandboxScript(payload)
   })
 
   ipcMain.handle('helix:ensure-ollama', async () => {

@@ -481,4 +481,15 @@ contextBridge.exposeInMainWorld('helix', {
     ipcRenderer.invoke('helix:admin-logs', accessToken),
   clearAdminLogs: (accessToken: string): Promise<{ success: boolean }> =>
     ipcRenderer.invoke('helix:admin-clear-logs', accessToken),
+  openCodePreview: (payload: { html: string; title?: string }): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke('helix:open-code-preview', payload),
+  runSandboxCode: (payload: { language: string; code: string; timeoutMs?: number }): Promise<{
+    exitCode: number
+    stdout: string
+    stderr: string
+    durationMs: number
+    language: string
+    timedOut: boolean
+    error?: string
+  }> => ipcRenderer.invoke('helix:run-sandbox-code', payload),
 })
