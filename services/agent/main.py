@@ -511,6 +511,7 @@ async def main():
     configure_from_saved_settings()
     clients = set()
     conversation_clients: dict[str, set] = {}
+    streaming_text_by_task: dict[str, str] = {}
 
     async def broadcast_event(event_name: str, payload: dict):
         event_types = {
@@ -542,6 +543,7 @@ async def main():
             "AGENT_FAILED": "agent_update",
             "AGENT_CANCELLED": "agent_update",
             "REACT_STEP": "react_step",
+            "REACT_MICRO_STEP": "react_micro_step",
             "BROWSER_FRAME": "browser_frame",
             "BROWSER_PROGRESS": "browser_progress",
             "DESKTOP_FRAME": "desktop_frame",
@@ -606,7 +608,37 @@ async def main():
                             )
             event_payload = safe_subagent_lifecycle_payload(lifecycle_payload)
             event_payload["event_type"] = event_name
+        elif event_name == "ORCHESTRATION_TEXT_DELTA":
+            task_id = payload.get("task_id", "")
+            conversation_id = payload.get("conversation_id")
+            delta = payload.get("delta", "")
+            current = streaming_text_by_task.get(task_id, "") + delta
+            streaming_text_by_task[task_id] = current
+            match = re.search(r"<(?:think|thought)>(.*?)</(?:think|thought)>", current, re.DOTALL | re.IGNORECASE)
+            if match:
+                thinking = match.group(1).strip()
+                clean_content = re.sub(r"<(?:think|thought)>(.*?)</(?:think|thought)>", "", current, flags=re.DOTALL | re.IGNORECASE).strip()
+            elif "<think>" in current.lower() or "<thought>" in current.lower():
+                tag_start = current.lower().find("<think>") if "<think>" in current.lower() else current.lower().find("<thought>")
+                tag_len = 7
+                thinking = current[tag_start + tag_len:].strip()
+                clean_content = current[:tag_start].strip()
+            else:
+                thinking = None
+                clean_content = current
+            event_payload = {
+                "task_id": task_id,
+                "conversation_id": conversation_id,
+                "role": "assistant",
+                "content": clean_content,
+                "thinking": thinking,
+                "streaming": True,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            event_name = "AGENT_MESSAGE"
         else:
+            if event_name in {"AGENT_MESSAGE", "ORCHESTRATION_COMPLETED", "ORCHESTRATION_FAILED"}:
+                streaming_text_by_task.pop(payload.get("task_id", ""), None)
             event_payload = payload
 
         task_id = payload.get("task_id")
@@ -1220,6 +1252,13 @@ async def main():
                 label,
                 current_action=str(payload.get("tool") or label),
             )
+        elif event_name == "REACT_MICRO_STEP":
+            label = str(payload.get("label", "Procesando…"))
+            await task_manager.set_progress_label(
+                task_id,
+                label,
+                current_action=label,
+            )
         elif event_name == "ORCHESTRATION_COMPLETED":
             await task_manager.record_result(
                 task_id,
@@ -1236,6 +1275,7 @@ async def main():
     await event_bus.subscribe("MODEL_REQUEST", record_model_request)
     for execution_event in (
         "REACT_STEP",
+        "REACT_MICRO_STEP",
         "TOOL_STARTED",
         "TOOL_EXECUTED",
         "ORCHESTRATION_COMPLETED",

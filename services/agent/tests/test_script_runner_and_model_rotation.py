@@ -205,3 +205,25 @@ async def test_anti_stagnation_directive_injected_on_repetitive_loop():
     ]
     assert any("ANTI-STAGNATION DIRECTIVE" in c for c in all_content)
 
+
+def test_extract_thinking_and_clean_content():
+    from services.agent.core.conversation_execution import extract_thinking_and_content
+
+    # No thinking tag
+    thinking, content = extract_thinking_and_content("Simple answer")
+    assert thinking is None
+    assert content == "Simple answer"
+
+    # With <think> tag
+    raw = "<think>Analyzing user intent and checking tools</think>Here is the final response."
+    thinking, content = extract_thinking_and_content(raw)
+    assert thinking == "Analyzing user intent and checking tools"
+    assert content == "Here is the final response."
+
+    # With <thought> tag multiline
+    raw_multi = "<thought>\nStep 1: Check windows\nStep 2: Run powershell\n</thought>\nDone."
+    thinking_multi, content_multi = extract_thinking_and_content(raw_multi)
+    assert "Step 1: Check windows" in thinking_multi
+    assert content_multi == "Done."
+
+

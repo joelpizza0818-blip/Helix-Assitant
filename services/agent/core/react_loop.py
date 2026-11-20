@@ -1074,6 +1074,16 @@ class ReActLoop:
             outcome.verification_status = "not_required"
             return outcome
 
+        if self.event_bus is not None and task_id:
+            await self.event_bus.publish(
+                "REACT_MICRO_STEP",
+                {
+                    "task_id": task_id,
+                    "step": "validating_output",
+                    "label": "Validando salida…",
+                },
+            )
+
         decision = await self.execute(
             [
                 ChatMessage(
@@ -1635,6 +1645,15 @@ class ReActLoop:
                     last_outputs.pop(0)
 
             if stagnation_detected and allow_tool_calls:
+                if self.event_bus is not None:
+                    await self.event_bus.publish(
+                        "REACT_MICRO_STEP",
+                        {
+                            "task_id": task_id,
+                            "step": "pivoting_method",
+                            "label": "Cambiando de método…",
+                        },
+                    )
                 current_messages.append(ChatMessage(
                     role="system",
                     content=(
@@ -1862,6 +1881,14 @@ class ReActLoop:
                                         "task_id": task_id,
                                     },
                                 )
+                                await self.event_bus.publish(
+                                    "REACT_MICRO_STEP",
+                                    {
+                                        "task_id": task_id,
+                                        "step": "executing_tool",
+                                        "label": f"Ejecutando {tc.name}…",
+                                    },
+                                )
                                 if is_screen_capture_tool or is_screen_action_tool:
                                     try:
                                         with screen_observation_scope(True):
@@ -1882,6 +1909,15 @@ class ReActLoop:
                                 tool_succeeded = getattr(result, "success", False)
                                 tool_error_diagnostic = getattr(result, "error", None)
                                 raw_output = getattr(result, "output", None)
+                                if self.event_bus is not None:
+                                    await self.event_bus.publish(
+                                        "REACT_MICRO_STEP",
+                                        {
+                                            "task_id": task_id,
+                                            "step": "evaluating_output",
+                                            "label": "Evaluando salida…",
+                                        },
+                                    )
                                 output = (
                                     result.output
                                     if tool_succeeded

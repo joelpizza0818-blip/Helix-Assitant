@@ -1,6 +1,8 @@
 import base64
 import logging
+import re
 from datetime import datetime, timezone
+from typing import Optional
 
 try:
     from services.agent.ai.base_provider import ChatMessage
@@ -40,6 +42,22 @@ except ImportError:
     )
 
 logger = logging.getLogger(__name__)
+
+_THINKING_REGEX = re.compile(
+    r"<(?:think|thought)>(.*?)</(?:think|thought)>",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def extract_thinking_and_content(text: str) -> tuple[Optional[str], str]:
+    if not isinstance(text, str):
+        return None, ""
+    match = _THINKING_REGEX.search(text)
+    if match:
+        thinking = match.group(1).strip()
+        clean = _THINKING_REGEX.sub("", text).strip()
+        return (thinking if thinking else None), clean
+    return None, text
 
 
 def _screen_observation_instruction(
@@ -567,7 +585,7 @@ class ConversationExecutionMixin:
                     "conversation_id": context.get("conversation_id"),
                     "source_device_id": context.get("source_device_id"),
                 }
-                if input_source == "voice":
+                if input_source in {"voice", "desktop"} or context.get("stream"):
                     async def publish_text_delta(delta: str) -> None:
                         if delta:
                             await self.event_bus.publish(
@@ -708,12 +726,14 @@ class ConversationExecutionMixin:
             await self.task_manager.set_result(task_id, result=response.content)
         if hasattr(self.task_manager, "set_progress_label"):
             await self.task_manager.set_progress_label(task_id, "Writing…")
+        thinking, clean_content = extract_thinking_and_content(response.content)
         await self.event_bus.publish(
             "AGENT_MESSAGE",
             {
                 "task_id": task_id,
                 "role": "assistant",
-                "content": response.content,
+                "content": clean_content,
+                "thinking": thinking,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "model": getattr(response, "model", None),
                 "provider": getattr(response, "provider", None),
