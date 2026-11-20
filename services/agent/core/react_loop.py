@@ -1074,8 +1074,9 @@ class ReActLoop:
             outcome.verification_status = "not_required"
             return outcome
 
-        if self.event_bus is not None and task_id:
-            await self.event_bus.publish(
+        event_bus = getattr(self, "event_bus", None)
+        if event_bus is not None and task_id:
+            await event_bus.publish(
                 "REACT_MICRO_STEP",
                 {
                     "task_id": task_id,
@@ -1460,13 +1461,7 @@ class ReActLoop:
                             schema.get("name")
                             or (schema.get("function") or {}).get("name")
                         )
-                        in {
-                            "computer.desktop_control",
-                            "browser_control",
-                            "script_runner_tool",
-                            "powershell_tool",
-                            "shell_tool",
-                        }
+                        in {"computer.desktop_control", "browser_control"}
                     ]
                 filtered_tools = []
                 for schema in tools or []:
@@ -1605,6 +1600,7 @@ class ReActLoop:
                     and hasattr(response, 'tool_calls')
                     and response.tool_calls
                     and not getattr(requirements, "strict_model_route", False)
+                    and self.model_router is not None
                 ):
                     all_candidates = self.model_router.get_fallback_candidates(requirements, exclude=[])
                     execution_failed_models = provider_context.setdefault("_execution_failed_models", set())
@@ -1654,14 +1650,25 @@ class ReActLoop:
                             "label": "Cambiando de método…",
                         },
                     )
+                if desktop_control_tool_required:
+                    pivot_guidance = (
+                        "Switch strategies within the available desktop tools: inspect a "
+                        "different window or control, verify the state before acting, and "
+                        "never substitute shell commands or another desktop backend."
+                    )
+                else:
+                    pivot_guidance = (
+                        "Switch strategies immediately: if visual perception or UI "
+                        "inspection failed, use script_runner_tool (Python, PowerShell, "
+                        "Node.js) or system commands to directly inspect, diagnose or "
+                        "execute the task."
+                    )
                 current_messages.append(ChatMessage(
                     role="system",
                     content=(
                         "[ANTI-STAGNATION DIRECTIVE: PIVOT REQUIRED]\n"
-                        "Repetitive or stalled action detected. Do not repeat the same claim or attempt. "
-                        "Switch strategies immediately: if visual perception or UI inspection failed, "
-                        "use script_runner_tool (Python, PowerShell, Node.js) or system commands "
-                        "to directly inspect, diagnose or execute the task."
+                        "Repetitive or stalled action detected. Do not repeat the same "
+                        f"claim or attempt. {pivot_guidance}"
                     )
                 ))
 

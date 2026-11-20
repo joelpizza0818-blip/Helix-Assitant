@@ -23,6 +23,23 @@ export interface DesktopCursorState {
   action: string | null
   clicked: boolean
   screenBounds: DesktopScreenBounds | null
+  highlight: OverlayHighlight | null
+}
+
+export interface OverlayHighlight {
+  x: number
+  y: number
+  width: number
+  height: number
+  label: string
+  visible: boolean
+}
+
+export interface OverlayRect {
+  x: number
+  y: number
+  width: number
+  height: number
 }
 
 export interface OverlayDisplay {
@@ -99,6 +116,31 @@ export function parseDesktopCursorEvent(payload: unknown): DesktopCursorState | 
     action,
     clicked: value.clicked === true,
     screenBounds: normalizeBounds(value.screen_bounds),
+    highlight: parseHighlight(value.overlay_highlight),
+  }
+}
+
+function parseHighlight(value: unknown): OverlayHighlight | null {
+  if (value === null || typeof value !== 'object') return null
+  const highlight = value as Record<string, unknown>
+  const x = highlight.x
+  const y = highlight.y
+  const width = highlight.width
+  const height = highlight.height
+  if (!isFiniteNumber(x) || !isFiniteNumber(y)) return null
+  if (!isFiniteNumber(width) || !isFiniteNumber(height)) return null
+  if (x < 0 || x > 1 || y < 0 || y > 1) return null
+  if (width <= 0 || height <= 0 || width > 1 || height > 1) return null
+  if (x + width > 1.0001 || y + height > 1.0001) return null
+  return {
+    x,
+    y,
+    width,
+    height,
+    label: typeof highlight.label === 'string'
+      ? highlight.label.trim().slice(0, 64)
+      : '',
+    visible: highlight.visible !== false,
   }
 }
 
@@ -179,6 +221,32 @@ export function cursorPointInDisplay(
   }
 }
 
+/**
+ * Convierte un rectángulo normalizado a coordenadas DIP locales de la ventana.
+ * Ambos vértices usan el mismo mapeo que el cursor para que el resaltado
+ * coincida con los límites informados por el adaptador.
+ */
+export function highlightRectInDisplay(
+  display: OverlayDisplay,
+  screenBounds: DesktopScreenBounds | null,
+  highlight: OverlayHighlight,
+): OverlayRect {
+  const topLeft = cursorPointInDisplay(display, screenBounds, {
+    x: highlight.x,
+    y: highlight.y,
+  })
+  const bottomRight = cursorPointInDisplay(display, screenBounds, {
+    x: highlight.x + highlight.width,
+    y: highlight.y + highlight.height,
+  })
+  return {
+    x: topLeft.x,
+    y: topLeft.y,
+    width: Math.max(0, bottomRight.x - topLeft.x),
+    height: Math.max(0, bottomRight.y - topLeft.y),
+  }
+}
+
 /** Static overlay page. The arrow tip is anchored at the cursor point. */
 export function buildDesktopCursorHtml(): string {
   return `<!doctype html>
@@ -209,6 +277,32 @@ export function buildDesktopCursorHtml(): string {
     will-change: transform;
     filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.45));
   }
+  #helix-cursor[hidden] { display: none; }
+  #helix-highlight {
+    position: fixed;
+    display: none;
+    border: 2px solid #ee6018;
+    border-radius: 6px;
+    background: rgba(238, 96, 24, 0.10);
+    box-shadow: 0 0 0 2px rgba(238, 96, 24, 0.25);
+    pointer-events: none;
+  }
+  #helix-highlight-label {
+    position: absolute;
+    left: 0;
+    bottom: 100%;
+    margin-bottom: 4px;
+    max-width: 240px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    color: #fff;
+    background: rgba(20, 18, 16, 0.94);
+    border: 1px solid #ee6018;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #helix-highlight-label[hidden] { display: none; }
   #helix-cursor-ring {
     position: absolute;
     left: 2px;
@@ -253,6 +347,9 @@ export function buildDesktopCursorHtml(): string {
     </svg>
     <span id="helix-cursor-label" hidden></span>
   </div>
+  <div id="helix-highlight" aria-hidden="true">
+    <span id="helix-highlight-label" hidden></span>
+  </div>
 </body>
 </html>`
 }
@@ -265,19 +362,47 @@ export function buildDesktopCursorHtml(): string {
 export function buildCursorUpdateScript(
   state: DesktopCursorState,
   point: OverlayPoint,
+  highlightRect: OverlayRect | null = null,
 ): string {
   const x = Number.isFinite(point.x) ? point.x.toFixed(2) : '0'
   const y = Number.isFinite(point.y) ? point.y.toFixed(2) : '0'
   const label = JSON.stringify(cursorActionLabel(state.action))
+  const highlight = state.highlight
+  const highlightLabel = JSON.stringify(
+    highlight && highlight.label ? highlight.label : '',
+  )
+  const rect = highlight && highlight.visible && highlightRect
+    ? {
+        x: Number.isFinite(highlightRect.x) ? highlightRect.x.toFixed(2) : '0',
+        y: Number.isFinite(highlightRect.y) ? highlightRect.y.toFixed(2) : '0',
+        width: Number.isFinite(highlightRect.width) ? highlightRect.width.toFixed(2) : '0',
+        height: Number.isFinite(highlightRect.height) ? highlightRect.height.toFixed(2) : '0',
+      }
+    : null
+  const showHighlight = rect !== null
   return `(() => {
   const cursor = document.getElementById('helix-cursor')
   const label = document.getElementById('helix-cursor-label')
   const ring = document.getElementById('helix-cursor-ring')
-  if (!cursor || !label || !ring) return false
+  const highlight = document.getElementById('helix-highlight')
+  const highlightLabel = document.getElementById('helix-highlight-label')
+  if (!cursor || !label || !ring || !highlight || !highlightLabel) return false
+  cursor.hidden = ${state.cursor.visible ? 'false' : 'true'}
   cursor.style.setProperty('--x', '${x}px')
   cursor.style.setProperty('--y', '${y}px')
   label.textContent = ${label}
   label.hidden = ${label === '""'}
+  if (${showHighlight ? 'true' : 'false'}) {
+    highlight.style.display = 'block'
+    highlight.style.left = '${rect?.x ?? '0'}px'
+    highlight.style.top = '${rect?.y ?? '0'}px'
+    highlight.style.width = '${rect?.width ?? '0'}px'
+    highlight.style.height = '${rect?.height ?? '0'}px'
+    highlightLabel.textContent = ${highlightLabel}
+    highlightLabel.hidden = ${highlightLabel === '""'}
+  } else {
+    highlight.style.display = 'none'
+  }
   if (${state.clicked ? 'true' : 'false'} && typeof ring.animate === 'function') {
     ring.animate(
       [
