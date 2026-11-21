@@ -32,6 +32,7 @@ import type {
 import ModelSelectorDropdown from './ModelSelectorDropdown'
 import { LiveVoice } from '../LiveVoice/LiveVoice'
 import { NormalAudioButton } from '../NormalAudio/NormalAudioButton'
+import { SubagentAvatar } from '../AgentPanel/SubagentAvatar'
 import './FloatingUI.css'
 
 function AtomIcon({ className }: { className?: string }) {
@@ -524,6 +525,14 @@ export default function FloatingUI() {
     events.findIndex((candidate) => candidate.text === event.text) === index
   )) : []
 
+  const subagents = runningTasks.filter((t) => t.task_type === 'subagent' || t.is_subagent === true)
+  const activeSubagent = (thoughtTask?.task_type === 'subagent' || thoughtTask?.is_subagent === true ? thoughtTask : null)
+    ?? (subagents.length > 0 ? subagents[0] : null)
+  const activeSubagentName = activeSubagent ? (activeSubagent.name || activeSubagent.role || 'subagent') : null
+  const activeSubagentColor = activeSubagent && 'color' in activeSubagent && typeof activeSubagent.color === 'string'
+    ? activeSubagent.color
+    : undefined
+
   useEffect(() => {
     if (activeTask?.id) {
       setPinnedThoughtTaskId(activeTask.id)
@@ -708,7 +717,15 @@ export default function FloatingUI() {
                 aria-expanded={showThoughtProgress}
                 onClick={() => setShowThoughtProgress((visible) => !visible)}
               >
-                <AtomIcon className={`thinking-progress__icon ${isLoading ? 'is-active' : ''}`} />
+                {activeSubagentName ? (
+                  <SubagentAvatar
+                    name={activeSubagentName}
+                    color={activeSubagentColor}
+                    size={16}
+                  />
+                ) : (
+                  <AtomIcon className={`thinking-progress__icon ${isLoading ? 'is-active' : ''}`} />
+                )}
                 <span className="thinking-progress__label">
                   {browserProgress
                     ? `${browserProgress.status === 'running' ? 'Browser' : `Browser ${browserProgress.status}`}: ${browserProgress.action}`
@@ -720,6 +737,23 @@ export default function FloatingUI() {
               </button>
               {showThoughtProgress && (
                 <ul className="thinking-progress__list">
+                  {subagents.length > 0 && (
+                    <div className="thinking-progress__subagents-group">
+                      {subagents.map((sub) => (
+                        <li className="thinking-progress__event thinking-progress__event--subagent" key={sub.id}>
+                          <SubagentAvatar
+                            name={sub.name || sub.role || 'subagent'}
+                            color={'color' in sub && typeof sub.color === 'string' ? sub.color : undefined}
+                            size={14}
+                          />
+                          <span>
+                            <strong>{sub.name || (sub.role ? `Subagente · ${sub.role}` : 'Subagente')}:</strong>{' '}
+                            {sub.execution_summary?.progress_label || sub.current_action || sub.status || 'Thinking…'}
+                          </span>
+                        </li>
+                      ))}
+                    </div>
+                  )}
                   {thoughtEvents.length > 0 ? (
                     thoughtEvents.map((event) => (
                       <li
@@ -730,7 +764,7 @@ export default function FloatingUI() {
                         <span>{event.text}</span>
                       </li>
                     ))
-                  ) : (
+                  ) : subagents.length === 0 ? (
                     <li className="thinking-progress__event">
                       <span className="thinking-progress__event-bullet">•</span>
                       <span>
@@ -739,7 +773,7 @@ export default function FloatingUI() {
                           : 'Analyzing the request…'}
                       </span>
                     </li>
-                  )}
+                  ) : null}
                 </ul>
               )}
             </div>

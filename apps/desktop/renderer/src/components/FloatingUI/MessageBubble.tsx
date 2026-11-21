@@ -272,13 +272,21 @@ export default function MessageBubble({
     }
   }
 
+  const subagent = agentUpdates.find(
+    (agent) => agent.agent_id === message.task_id || (message.model && agent.name === message.model)
+  ) ?? (childAgents.length === 1 ? childAgents[0] : null)
+
+  const subagentName = subagent?.name ?? subagent?.role ?? (subagent?.agent_id ? `Subagent-${subagent.agent_id.slice(0, 4)}` : undefined)
+  const subagentColor = subagent?.color ?? undefined
+
   let thinkingLabel = 'Thought for 1 second'
   if (message.streaming) {
-    thinkingLabel = 'Thinking…'
+    thinkingLabel = subagentName ? `${subagentName} thinking…` : 'Thinking…'
   } else if (thinking) {
     const words = thinking.trim().split(/\s+/).filter(Boolean).length
     const estimatedSeconds = Math.max(1, Math.round(words / 14))
-    thinkingLabel = `Thought for ${estimatedSeconds} ${estimatedSeconds === 1 ? 'second' : 'seconds'}`
+    const duration = `Thought for ${estimatedSeconds} ${estimatedSeconds === 1 ? 'second' : 'seconds'}`
+    thinkingLabel = subagentName ? `${subagentName} · ${duration}` : duration
   }
 
   const isAssistant = role === 'assistant'
@@ -291,13 +299,24 @@ export default function MessageBubble({
         {isAssistant && thinking ? (
           <details className="bubble-thinking" open>
             <summary className="bubble-thinking__summary">
-              <AtomIcon
-                className={`bubble-thinking__icon${message.streaming ? ' is-streaming' : ''}`}
-              />
+              {subagentName ? (
+                <SubagentAvatar name={subagentName} color={subagentColor} size={16} />
+              ) : (
+                <AtomIcon
+                  className={`bubble-thinking__icon${message.streaming ? ' is-streaming' : ''}`}
+                />
+              )}
               <span className="bubble-thinking__title">{thinkingLabel}</span>
               <ChevronDownIcon className="bubble-thinking__chevron" />
             </summary>
-            <div className="bubble-thinking__body">
+            <div
+              className="bubble-thinking__body"
+              style={
+                subagentColor
+                  ? { borderLeftColor: `color-mix(in srgb, ${subagentColor} 50%, transparent)` }
+                  : undefined
+              }
+            >
               <ReactMarkdown remarkPlugins={[remarkGfm]}>{thinking}</ReactMarkdown>
             </div>
           </details>

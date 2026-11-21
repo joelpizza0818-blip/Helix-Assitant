@@ -10,7 +10,28 @@ import type {
 } from '../../types/global'
 import { getUserFacingError } from '../../lib/userError'
 import { SubagentAvatar, getSubagentColor } from './SubagentAvatar'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import './AgentPanel.css'
+
+function ChevronDownIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="6 9 12 15 18 9" />
+    </svg>
+  )
+}
 
 type ChatTurn = { role: 'user' | 'assistant'; content: string }
 type ProfileFilter = 'all' | 'invoked' | 'available'
@@ -857,24 +878,69 @@ export default function AgentPanel() {
                   {selectedTurns.length === 0 && (
                     <p className="agent-chat__empty">Start a private turn with {selectedProfile.name}. Their profile memory is separate from other teammates.</p>
                   )}
-                  {selectedTurns.map((turn, index) => (
-                    <div className={`agent-chat__message is-${turn.role}`} key={`${index}-${turn.role}`}>
-                      <span>
-                        {turn.role === 'user' ? (
-                          'You'
-                        ) : (
-                          <span className="agent-chat__author">
-                            <SubagentAvatar name={selectedProfile.name} color={selectedColor} size={18} />
-                            {selectedProfile.name}
-                          </span>
-                        )}
-                      </span>
-                      <p>{turn.content}</p>
-                    </div>
-                  ))}
+                  {selectedTurns.map((turn, index) => {
+                    let thinking = ''
+                    let displayContent = turn.content || ''
+                    if (turn.role === 'assistant') {
+                      const thinkMatch = displayContent.match(/<(?:think|thought)>([\s\S]*?)<\/(?:think|thought)>/i)
+                      if (thinkMatch) {
+                        thinking = thinkMatch[1].trim()
+                        displayContent = displayContent.replace(/<(?:think|thought)>[\s\S]*?<\/(?:think|thought)>/gi, '').trim()
+                      } else {
+                        const unclosedMatch = displayContent.match(/^<(?:think|thought)>([\s\S]+)$/i)
+                        if (unclosedMatch) {
+                          thinking = unclosedMatch[1].trim()
+                          displayContent = ''
+                        }
+                      }
+                    }
+
+                    return (
+                      <div className={`agent-chat__message is-${turn.role}`} key={`${index}-${turn.role}`}>
+                        <span>
+                          {turn.role === 'user' ? (
+                            'You'
+                          ) : (
+                            <span className="agent-chat__author">
+                              <SubagentAvatar name={selectedProfile.name} color={selectedColor} size={18} />
+                              {selectedProfile.name}
+                            </span>
+                          )}
+                        </span>
+                        {thinking ? (
+                          <details className="bubble-thinking" open>
+                            <summary className="bubble-thinking__summary">
+                              <SubagentAvatar name={selectedProfile.name} color={selectedColor} size={16} />
+                              <span className="bubble-thinking__title">
+                                {selectedProfile.name} · Thought
+                              </span>
+                              <ChevronDownIcon className="bubble-thinking__chevron" />
+                            </summary>
+                            <div
+                              className="bubble-thinking__body"
+                              style={{
+                                borderLeftColor: selectedColor
+                                  ? `color-mix(in srgb, ${selectedColor} 50%, transparent)`
+                                  : undefined,
+                              }}
+                            >
+                              <ReactMarkdown remarkPlugins={[remarkGfm]}>{thinking}</ReactMarkdown>
+                            </div>
+                          </details>
+                        ) : null}
+                        {displayContent ? <p>{displayContent}</p> : null}
+                      </div>
+                    )
+                  })}
                   {selectedProfileSending && (
-                    <div className="agent-chat__working" role="status">
-                      {selectedProfile.name} · {chatActivityByProfile[selectedProfile.profile_id] || 'Thinking…'}
+                    <div className="agent-chat__thinking-status" role="status">
+                      <div className="thinking-progress__toggle">
+                        <SubagentAvatar name={selectedProfile.name} color={selectedColor} size={16} animate="always" />
+                        <span className="thinking-progress__label">
+                          {selectedProfile.name} · {chatActivityByProfile[selectedProfile.profile_id] || 'Thinking…'}
+                        </span>
+                        <ChevronDownIcon className="thinking-progress__arrow is-open" />
+                      </div>
                     </div>
                   )}
                   {chatErrors[selectedProfile.profile_id] && (
