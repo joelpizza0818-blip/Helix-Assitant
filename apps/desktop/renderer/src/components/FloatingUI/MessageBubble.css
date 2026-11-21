@@ -206,63 +206,140 @@
   max-width: 100%;
 }
 
-/* Collapsible HELIX Thinking Block */
+/* Minimalist Collapsible Thinking Block (DeepSeek / Helix style) */
 .bubble-thinking {
-  margin: 4px 0 14px 0;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-left: 3px solid var(--color-acid-lime, #d4f828);
-  border-radius: var(--radius-cards, 8px);
-  background: rgba(255, 255, 255, 0.02);
-  overflow: hidden;
-  transition: all 0.2s ease;
+  margin: 2px 0 12px 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .bubble-thinking__summary {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 6px;
+  padding: 2px 4px 2px 0;
   cursor: pointer;
   user-select: none;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--color-fog, #94a3b8);
-  background: rgba(255, 255, 255, 0.03);
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  list-style: none;
+  transition: color 0.15s ease;
+  outline: none;
+}
+
+.bubble-thinking__summary::-webkit-details-marker {
+  display: none;
+}
+
+.bubble-thinking__summary::marker {
+  display: none;
+  content: '';
 }
 
 .bubble-thinking__summary:hover {
-  color: var(--color-paper, #f8fafc);
-  background: rgba(255, 255, 255, 0.06);
+  color: var(--color-paper, #f1f5f9);
 }
 
 .bubble-thinking__icon {
-  font-size: 14px;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: #5b8bf7;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.bubble-thinking__icon.is-streaming {
+  animation: bubbleThinkingPulse 2s ease-in-out infinite;
+}
+
+@keyframes bubbleThinkingPulse {
+  0%, 100% {
+    opacity: 0.65;
+    transform: scale(0.95);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
 }
 
 .bubble-thinking__title {
   letter-spacing: -0.01em;
+  font-size: 13px;
+  font-weight: 500;
+  color: inherit;
 }
 
-.bubble-thinking__hint {
-  margin-left: auto;
-  color: var(--color-fog, #94a3b8);
-  font-size: 11px;
-  font-weight: 400;
+.bubble-thinking__chevron {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  color: currentColor;
   opacity: 0.75;
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.bubble-thinking:not([open]) .bubble-thinking__chevron {
+  transform: rotate(-90deg);
+}
+
+.bubble-thinking[open] .bubble-thinking__chevron {
+  transform: rotate(0deg);
 }
 
 .bubble-thinking__body {
-  padding: 10px 14px;
+  margin: 6px 0 12px 6px;
+  padding: 2px 0 2px 14px;
+  border-left: 2px solid rgba(255, 255, 255, 0.15);
+  font-family: inherit;
   font-size: 13px;
-  line-height: 1.5;
-  color: var(--color-mist, #cbd5e1);
-  white-space: pre-wrap;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
-  background: rgba(0, 0, 0, 0.25);
+  line-height: 1.6;
+  color: var(--color-fog, #94a3b8);
+  max-height: 380px;
+  overflow-y: auto;
+  word-break: break-word;
+}
+
+.bubble-thinking__body p {
+  margin: 0 0 6px 0;
+}
+
+.bubble-thinking__body p:last-child {
+  margin-bottom: 0;
+}
+
+.bubble-thinking__body ul,
+.bubble-thinking__body ol {
+  margin: 4px 0 6px 16px;
+  padding: 0;
+}
+
+.bubble-thinking__body li {
+  margin-bottom: 4px;
+}
+
+.bubble-thinking__body code {
   font-family: var(--font-mono, monospace);
   font-size: 12px;
-  max-height: 320px;
-  overflow-y: auto;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 1px 4px;
+  border-radius: 4px;
+  color: var(--color-mist, #cbd5e1);
+}
+
+.bubble-thinking__body::-webkit-scrollbar {
+  width: 4px;
+}
+
+.bubble-thinking__body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 4px;
 }
 
 /* Code Block Card */

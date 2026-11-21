@@ -14,6 +14,47 @@ interface Props {
   agentUpdates?: readonly AgentLifecycleEvent[]
 }
 
+function AtomIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+      <ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(30 12 12)" />
+      <ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(-30 12 12)" />
+      <ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(90 12 12)" />
+    </svg>
+  )
+}
+
+function ChevronDownIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="6 9 12 15 18 9" />
+    </svg>
+  )
+}
+
 function extractRawText(node: React.ReactNode): string {
   if (typeof node === 'string') return node
   if (typeof node === 'number') return String(node)
@@ -231,6 +272,15 @@ export default function MessageBubble({
     }
   }
 
+  let thinkingLabel = 'Thought for 1 second'
+  if (message.streaming) {
+    thinkingLabel = 'Thinking…'
+  } else if (thinking) {
+    const words = thinking.trim().split(/\s+/).filter(Boolean).length
+    const estimatedSeconds = Math.max(1, Math.round(words / 14))
+    thinkingLabel = `Thought for ${estimatedSeconds} ${estimatedSeconds === 1 ? 'second' : 'seconds'}`
+  }
+
   const isAssistant = role === 'assistant'
 
   return (
@@ -241,11 +291,15 @@ export default function MessageBubble({
         {isAssistant && thinking ? (
           <details className="bubble-thinking" open>
             <summary className="bubble-thinking__summary">
-              <span className="bubble-thinking__icon">💭</span>
-              <span className="bubble-thinking__title">Pensamiento de HELIX</span>
-              <span className="bubble-thinking__hint">(clic para plegar)</span>
+              <AtomIcon
+                className={`bubble-thinking__icon${message.streaming ? ' is-streaming' : ''}`}
+              />
+              <span className="bubble-thinking__title">{thinkingLabel}</span>
+              <ChevronDownIcon className="bubble-thinking__chevron" />
             </summary>
-            <div className="bubble-thinking__body">{thinking}</div>
+            <div className="bubble-thinking__body">
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>{thinking}</ReactMarkdown>
+            </div>
           </details>
         ) : null}
 
