@@ -130,3 +130,44 @@ def test_contains_code_detects_machine_content():
     assert contains_code("```python\nprint(1)\n```")
     assert contains_code("Run `npm test`.")
     assert not contains_code("A normal spoken sentence.")
+
+
+def test_thinking_trace_is_never_spoken():
+    result = filter_for_speech(
+        "<think>Revisando el historial y las opciones disponibles.</think>\n"
+        "Ya encontré la respuesta."
+    )
+    assert "Revisando" not in result.text
+    assert "historial" not in result.text
+    assert result.text == "Ya encontré la respuesta."
+
+
+def test_unclosed_thinking_trace_is_never_spoken():
+    result = filter_for_speech("<thought>Estoy razonando sobre el problema.")
+    assert result.text == ""
+    assert result.had_code is False
+
+
+def test_agent_steps_and_activity_log_are_never_spoken():
+    result = filter_for_speech(
+        "Paso 1: Reunir la información.\n"
+        "Buscando en la web...\n"
+        "→ Herramienta: browser_control\n"
+        "Step 2: Verificar el resultado.\n"
+        "Leyendo archivo...\n"
+        "Listo, todo quedó verificado."
+    )
+    assert "Reunir" not in result.text
+    assert "Buscando" not in result.text
+    assert "browser_control" not in result.text
+    assert "Verificar" not in result.text
+    assert "Leyendo" not in result.text
+    assert "Paso" not in result.text
+    assert "Step" not in result.text
+    assert result.text == "Listo, todo quedó verificado."
+
+
+def test_normal_prose_after_thinking_is_preserved():
+    text = "Tu alarma quedó configurada para las siete y media."
+    result = filter_for_speech(f"<think>Comprobar la hora.</think>{text}")
+    assert result.text == text

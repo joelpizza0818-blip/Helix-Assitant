@@ -742,12 +742,6 @@
     transform: scale(1.15);
   }
 }
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.2);
-  }
-}
 
 /* ── Primary Action Button (Acid Lime) ───────────────────────────────── */
 .send-btn {

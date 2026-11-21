@@ -263,6 +263,11 @@ class ConversationExecutionMixin:
                     "inspect the provided "
                     "screen observation before acting; after using a computer or "
                     "keyboard tool, inspect its captured result. "
+                    "Make your reasoning visible: before the final answer, write a "
+                    "short <think>...</think> block (2-4 sentences) with the main "
+                    "considerations or steps you followed. Its content is displayed "
+                    "separately as your thought process and removed from the answer, "
+                    "so write the answer itself outside the tags. "
                     + voice_instructions
                     + greeting_instructions
                     + (

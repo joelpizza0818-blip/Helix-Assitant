@@ -619,9 +619,9 @@ async def main():
                 thinking = match.group(1).strip()
                 clean_content = re.sub(r"<(?:think|thought)>(.*?)</(?:think|thought)>", "", current, flags=re.DOTALL | re.IGNORECASE).strip()
             elif "<think>" in current.lower() or "<thought>" in current.lower():
-                tag_start = current.lower().find("<think>") if "<think>" in current.lower() else current.lower().find("<thought>")
-                tag_len = 7
-                thinking = current[tag_start + tag_len:].strip()
+                tag = "<think>" if "<think>" in current.lower() else "<thought>"
+                tag_start = current.lower().find(tag)
+                thinking = current[tag_start + len(tag):].strip()
                 clean_content = current[:tag_start].strip()
             else:
                 thinking = None

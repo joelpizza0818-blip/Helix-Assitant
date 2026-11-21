@@ -6,6 +6,7 @@ import type {
   BrowserProgressEvent,
 } from '../types/global'
 import type { ChatAttachment } from '../types/global'
+import { replacesStreamingMessage } from './agentMessageStream'
 import {
   readConversationHistory,
   saveConversation,
@@ -234,9 +235,8 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentReturn {
         // aquí porque exige cambiar el contrato del evento en el preload/agente y no en este hook;
         // se documenta para no dejarlo como deuda invisible.
         setMessages((prev) => {
-          // Avoid duplicates for streaming
           const last = prev[prev.length - 1]
-          if (last && last.role === msg.role && last.streaming && msg.streaming) {
+          if (replacesStreamingMessage(last, msg)) {
             return [...prev.slice(0, -1), msg]
           }
           return [...prev, msg]

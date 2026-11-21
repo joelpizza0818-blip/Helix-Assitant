@@ -191,7 +191,7 @@ def test_agent_response_with_code_never_reaches_tts():
     asyncio.run(run())
 
 
-def test_streamed_agent_response_synthesizes_before_completion_without_repeating():
+def test_narrator_ignores_streaming_and_speaks_only_the_final_response():
     async def run():
         session, bus, sent, _stt, tts = make_session()
         await session.start()
@@ -201,32 +201,35 @@ def test_streamed_agent_response_synthesizes_before_completion_without_repeating
             {
                 "task_id": "task-1",
                 "conversation_id": session.conversation_id,
-                "delta": "First sentence. ",
+                "delta": "<think>Revisando el contexto.</think>Paso 1: Buscando en la web... ",
             }
         )
-        await wait_for(lambda: any(
-            event["type"] == VOICE_AUDIO_SEGMENT for event in sent
-        ))
-        assert not any(event["type"] == VOICE_ASSISTANT_TEXT for event in sent)
-
         await session.on_orchestration_text_delta(
             {
                 "task_id": "task-1",
                 "conversation_id": session.conversation_id,
-                "delta": "Second sentence.",
+                "delta": "First sentence. Second sentence.",
             }
         )
+        await asyncio.sleep(0)
+        assert tts.texts == []
+        assert not any(event["type"] == VOICE_AUDIO_SEGMENT for event in sent)
+
         await session.on_orchestration_completed(
             {
                 "task_id": "task-1",
                 "conversation_id": session.conversation_id,
-                "response": "First sentence. Second sentence.",
+                "response": (
+                    "<think>Revisando el contexto.</think>\n"
+                    "Paso 1: Buscando en la web...\n"
+                    "First sentence. Second sentence."
+                ),
             }
         )
         await wait_for(lambda: any(
             event["type"] == VOICE_SPEAKING_END for event in sent
         ))
-        assert tts.texts == ["First sentence.", "Second sentence."]
+        assert tts.texts == ["First sentence. Second sentence."]
         assert any(event["type"] == VOICE_ASSISTANT_TEXT for event in sent)
 
         await session.handle_message(
@@ -246,16 +249,7 @@ def test_confirmation_prompt_and_spoken_yes_resolve_exactly_one_action():
         await manager.start()
         await session.start()
         await session._submit_user_text("Remove the temporary file.")
-        await session.on_orchestration_text_delta(
-            {
-                "task_id": "task-1",
-                "conversation_id": session.conversation_id,
-                "delta": "I will remove it now. ",
-            }
-        )
-        await wait_for(lambda: any(
-            event["type"] == VOICE_AUDIO_SEGMENT for event in sent
-        ))
+        await asyncio.sleep(0)
         await bus.publish(
             "WAIT_CONFIRMATION",
             {

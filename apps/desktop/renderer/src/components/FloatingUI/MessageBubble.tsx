@@ -222,6 +222,15 @@ export default function MessageBubble({
     }
   }
 
+  // Recupera también bloques <think> sin cerrar (el modelo se detuvo a mitad).
+  if (!thinking) {
+    const unclosedMatch = displayContent.match(/^<(?:think|thought)>([\s\S]+)$/i)
+    if (unclosedMatch) {
+      thinking = unclosedMatch[1].trim()
+      displayContent = ''
+    }
+  }
+
   const isAssistant = role === 'assistant'
 
   return (
@@ -230,10 +239,11 @@ export default function MessageBubble({
     >
       <div className={`bubble bubble--${role}${isAssistant ? ' bubble--assistant-fluid' : ''}`}>
         {isAssistant && thinking ? (
-          <details className="bubble-thinking" open={false}>
+          <details className="bubble-thinking" open>
             <summary className="bubble-thinking__summary">
               <span className="bubble-thinking__icon">💭</span>
               <span className="bubble-thinking__title">Pensamiento de HELIX</span>
+              <span className="bubble-thinking__hint">(clic para plegar)</span>
             </summary>
             <div className="bubble-thinking__body">{thinking}</div>
           </details>

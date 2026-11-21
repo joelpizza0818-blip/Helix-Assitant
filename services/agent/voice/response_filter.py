@@ -112,6 +112,28 @@ _INLINE_COMMAND_HINT = re.compile(
 _INLINE_CODE_HINT = re.compile(r"[{}();=<>]|=>|->|::|</|/>")
 _INLINE_PATH_HINT = re.compile(r"(?:[A-Za-z]:\\|/[\w.-]+/|\.(?:py|ts|tsx|js|jsx|json|ya?ml|md|dart|java|go|rs|c|cpp|h|cs|rb|php|sh|ps1|bat|sql)\b)")
 
+# Proceso interno del agente.  Es contenido observable en la interfaz visual
+# (traza de pensamiento, pasos y registro de actividad), nunca salida hablada.
+# Se elimina antes de cualquier otro filtrado para que ningún narrador pueda
+# leerlo, incluidos los fragmentos parciales del streaming.
+_THINK_BLOCK = re.compile(
+    r"(?is)<\s*/?\s*(?:think|thought|reasoning)\b[^>]*>"
+    r".*?(?:<\s*/\s*(?:think|thought|reasoning)\s*>|\Z)"
+)
+_THINK_TAG = re.compile(r"(?is)<\s*/?\s*(?:think|thought|reasoning)\b[^>]*>")
+_PROCESS_STEP = re.compile(
+    r"(?im)^\s*(?:"
+    r"(?:paso|step|etapa)\s*\d+\s*[.):-]?\s*|"
+    r"(?:herramienta|tool|acción|action)\s*[.):-]\s*|"
+    r"(?:\u2192|\u279c|\u25aa|\U0001f527|\u2699\ufe0f)\s*"
+    r").*$"
+)
+_ACTIVITY_LINE = re.compile(
+    r"(?im)^\s*(?:buscando|leyendo|analizando|procesando|ejecutando|"
+    r"obteniendo|consultando|verificando|searching|reading|analyzing|"
+    r"processing|executing|fetching|checking)\b[^.!?\n]*(?:\.{2,}|\u2026)\s*$"
+)
+
 
 def _replace_inline_code(match: re.Match, spanish: bool) -> str:
     content = (match.group(0)[1:-1] if match.group(0) else "").strip()
@@ -309,6 +331,26 @@ def _truncate(text: str, max_chars: int) -> tuple[str, bool]:
     return cut[:boundary].rstrip(), True
 
 
+def strip_agent_process(text: str) -> str:
+    """Quita trazas de proceso y deja únicamente la salida normal al usuario.
+
+    El pensamiento puede llegar sin cerrar mientras se produce el streaming;
+    en ese caso se descarta hasta el final del fragmento para no arriesgarse a
+    narrar contenido interno.  Los pasos y el registro de actividad se
+    reconocen por encabezados y por la puntuación suspensiva de los steppers.
+    """
+    if not isinstance(text, str) or not text:
+        return ""
+    text = _THINK_BLOCK.sub(" ", text)
+    text = _THINK_TAG.sub(" ", text)
+    lines = [
+        line
+        for line in text.splitlines()
+        if not _PROCESS_STEP.match(line) and not _ACTIVITY_LINE.match(line)
+    ]
+    return "\n".join(lines)
+
+
 def filter_for_speech(
     text: str,
     *,
@@ -324,6 +366,9 @@ def filter_for_speech(
     if not isinstance(text, str) or not text.strip():
         return SpeechFilterResult("", False, (), 0, 0)
     original = text
+    # El narrador solo lee la respuesta final: pensamiento, pasos y actividad
+    # son contenido de la interfaz visual y nunca deben llegar al TTS.
+    text = strip_agent_process(text)
     spanish = _looks_spanish(text)
     kinds: set[str] = set()
 

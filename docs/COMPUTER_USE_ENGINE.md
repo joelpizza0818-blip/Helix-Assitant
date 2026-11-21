@@ -56,8 +56,10 @@ DESKTOP_CURSOR / DESKTOP_FRAME → overlay Electron
 
 - Windows: `win:<hwnd>`. UIA con patrones Invoke, Value, Toggle,
   SelectionItem, ExpandCollapse, Scroll, Text y Window. Entrada de respaldo
-  mediante `SendInput`. Captura de ventana con `PrintWindow`; captura de monitor
-  con `mss`.
+  mediante `SendInput`. Captura de ventana con `PrintWindow`; si devuelve una
+  imagen monocroma y la ventana está en primer plano, se rescata esa región con
+  `mss` y se marca el método como `mss_foreground_crop`. Captura de monitor con
+  `mss`.
 - macOS: `mac:<pid>:<index>`. AXUIElement con acciones AX. Captura con
   CoreGraphics y `screencapture`. `CGEventPostToPid` existe pero no se selecciona
   por defecto: requiere `computer_use_macos_pid_events=true` y no está verificado
@@ -170,7 +172,9 @@ pueden bloquearlas. Tampoco se afirma compatibilidad Linux.
 ## Limitaciones conocidas
 
 - Windows Graphics Capture y ScreenCaptureKit no están implementados: se usa
-  `PrintWindow` y `screencapture`/CoreGraphics respectivamente.
+  `PrintWindow` con respaldo `mss` solo para ventanas en primer plano, y
+  `screencapture`/CoreGraphics en macOS respectivamente. El respaldo puede
+  incluir contenido superpuesto y se identifica en el método de captura.
 - No hay adaptadores de API para aplicaciones concretas; la categoría existe en
   la matriz pero no se selecciona sin adaptador registrado.
 - La latencia de parada se mide en un banco determinista del motor (objetivo

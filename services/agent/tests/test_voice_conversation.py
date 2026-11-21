@@ -818,3 +818,15 @@ def test_faster_whisper_reads_non_pcm_wav_without_ffmpeg(monkeypatch, tmp_path):
 
     assert transcript == "Hello."
     assert captured["audio"] == str(wav_path)
+
+
+def test_markdown_to_speech_never_reads_thinking_or_activity():
+    spoken = markdown_to_speech(
+        "<think>Revisando las opciones disponibles.</think>\n"
+        "Paso 1: Leyendo archivo...\n"
+        "Tu alarma quedó configurada."
+    )
+    assert "Revisando" not in spoken
+    assert "Leyendo" not in spoken
+    assert "Paso" not in spoken
+    assert spoken == "Tu alarma quedó configurada."

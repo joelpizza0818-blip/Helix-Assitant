@@ -79,6 +79,10 @@ class Agent:
                 else "voice" if is_voice_input else "text"
             )
         }
+        # El chat de Desktop necesita el flujo en vivo: sin esta bandera el orquestador
+        # no registra on_text_delta y el renderer solo recibe el mensaje final completo.
+        if context["input_source"] == "text":
+            context["stream"] = True
         if is_voice_input and payload.get("voice_greeting") is True:
             context["voice_greeting"] = True
         # Conversational confirmations are centralized.  While an action is

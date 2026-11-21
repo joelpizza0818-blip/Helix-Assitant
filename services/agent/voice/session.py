@@ -635,27 +635,13 @@ class VoiceSession:
     # ------------------------------------------------------------------
 
     async def on_orchestration_text_delta(self, payload: dict) -> None:
-        if (
-            self._closed
-            or not self._awaiting_agent_response
-            or not self.config.tts_enabled
-            or self.tts is None
-            or self._interrupt_requested
-        ):
-            return
-        delta = payload.get("delta")
-        if not isinstance(delta, str) or not delta:
-            return
-        task_id = payload.get("task_id")
-        if self._stream_task_id is None:
-            self._stream_task_id = task_id if isinstance(task_id, str) else None
-            self._stream_filter = IncrementalSpeechFilter()
-        elif isinstance(task_id, str) and task_id != self._stream_task_id:
-            return
-        if self._stream_filter is None:
-            return
-        for segment in self._stream_filter.feed(delta):
-            self._enqueue_stream_speech(segment)
+        """El narrador no lee el streaming.
+
+        Los fragmentos contienen traza de pensamiento, pasos del agente y
+        registro de actividad mientras aún ocurren.  Solo se sintetiza la
+        respuesta final en ``on_orchestration_completed``.
+        """
+        return
 
     async def on_orchestration_completed(self, payload: dict) -> None:
         if self._closed:
@@ -699,6 +685,8 @@ class VoiceSession:
             await self._recover_after_turn()
             return
 
+        # filter_for_speech elimina pensamiento, pasos y actividad; el narrador
+        # solo recibe la salida normal, aunque `response` los incluya.
         filtered = filter_for_speech(response)
         speech_text = filtered.text
         if not speech_text:
