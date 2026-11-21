@@ -34,6 +34,47 @@ import { LiveVoice } from '../LiveVoice/LiveVoice'
 import { NormalAudioButton } from '../NormalAudio/NormalAudioButton'
 import './FloatingUI.css'
 
+function AtomIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+      <ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(30 12 12)" />
+      <ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(-30 12 12)" />
+      <ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(90 12 12)" />
+    </svg>
+  )
+}
+
+function ChevronDownIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="6 9 12 15 18 9" />
+    </svg>
+  )
+}
+
 export default function FloatingUI() {
   const [isLiveVoiceOpen, setIsLiveVoiceOpen] = useState(false)
   const [isLiveVoiceSuppressed, setIsLiveVoiceSuppressed] = useState(false)
@@ -88,6 +129,8 @@ export default function FloatingUI() {
   const [voiceSettingsReady, setVoiceSettingsReady] = useState(false)
   const [isVoiceCapturing, setIsVoiceCapturing] = useState(false)
   const [showTaskSummary, setShowTaskSummary] = useState(false)
+  const [showThoughtProgress, setShowThoughtProgress] = useState(false)
+  const [pinnedThoughtTaskId, setPinnedThoughtTaskId] = useState<string | null>(null)
   const [showConversationHistory, setShowConversationHistory] = useState(false)
   const [skills, setSkills] = useState<SkillSummary[]>([])
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([])
@@ -288,6 +331,8 @@ export default function FloatingUI() {
   const handleSend = () => {
     const text = inputText.trim()
     if ((!text && attachments.length === 0) || isLoading || isReadingAttachments) return
+    setPinnedThoughtTaskId(null)
+    setShowThoughtProgress(false)
     sendMessage(text, attachments)
     setInputText('')
     setAttachments([])
@@ -456,6 +501,34 @@ export default function FloatingUI() {
     ?? tasks.find((task) => task.status === 'queued')
     ?? tasks.find((task) => task.status === 'paused')
   const activeProgressMessage = getTaskProgressMessage(activeTask, taskClock)
+  const thoughtTask = activeTask
+    ?? tasks.find((task) => task.id === pinnedThoughtTaskId)
+    ?? null
+  const thoughtEvents = thoughtTask ? [
+    ...thoughtTask.execution_summary?.steps?.map((step) => ({
+      id: step.id,
+      kind: step.status === 'failed' ? 'error' : step.status === 'completed' ? 'result' : 'action',
+      text: step.detail || step.label,
+    })) ?? [],
+    ...thoughtTask.execution_summary?.tool_calls?.map((call, index) => ({
+      id: call.id || `tool-${index}`,
+      kind: call.status === 'failed' ? 'error' : 'action',
+      text: call.tool + (call.result_summary ? ` — ${call.result_summary}` : ''),
+    })) ?? [],
+    ...thoughtTask.model_requests?.map((request) => ({
+      id: request.request_id,
+      kind: request.status === 'failed' ? 'error' : request.status === 'succeeded' ? 'result' : 'action',
+      text: `${request.status === 'attempting' ? 'Selecting' : request.status === 'succeeded' ? 'Selected' : 'Model failed'} ${request.provider}/${request.model}`,
+    })) ?? [],
+  ].filter((event, index, events) => (
+    events.findIndex((candidate) => candidate.text === event.text) === index
+  )) : []
+
+  useEffect(() => {
+    if (activeTask?.id) {
+      setPinnedThoughtTaskId(activeTask.id)
+    }
+  }, [activeTask?.id])
 
   useEffect(() => {
     if (!activeTask) return
@@ -627,13 +700,48 @@ export default function FloatingUI() {
               agentUpdates={agentUpdates}
             />
           ))}
-          {isLoading && (
-            <div className="message-bubble message-bubble--assistant">
-              <span className="message-progress-label" aria-live="polite">
-                {browserProgress
-                  ? `${browserProgress.status === 'running' ? 'Browser' : `Browser ${browserProgress.status}`}: ${browserProgress.action}`
-                  : activeProgressMessage}
-              </span>
+          {(isLoading || pinnedThoughtTaskId) && (
+            <div className="thinking-progress" aria-live="polite">
+              <button
+                type="button"
+                className="thinking-progress__toggle"
+                aria-expanded={showThoughtProgress}
+                onClick={() => setShowThoughtProgress((visible) => !visible)}
+              >
+                <AtomIcon className={`thinking-progress__icon ${isLoading ? 'is-active' : ''}`} />
+                <span className="thinking-progress__label">
+                  {browserProgress
+                    ? `${browserProgress.status === 'running' ? 'Browser' : `Browser ${browserProgress.status}`}: ${browserProgress.action}`
+                    : activeProgressMessage}
+                </span>
+                <ChevronDownIcon
+                  className={`thinking-progress__arrow ${showThoughtProgress ? 'is-open' : ''}`}
+                />
+              </button>
+              {showThoughtProgress && (
+                <ul className="thinking-progress__list">
+                  {thoughtEvents.length > 0 ? (
+                    thoughtEvents.map((event) => (
+                      <li
+                        className={`thinking-progress__event thinking-progress__event--${event.kind}`}
+                        key={event.id}
+                      >
+                        <span className="thinking-progress__event-bullet">•</span>
+                        <span>{event.text}</span>
+                      </li>
+                    ))
+                  ) : (
+                    <li className="thinking-progress__event">
+                      <span className="thinking-progress__event-bullet">•</span>
+                      <span>
+                        {thoughtTask?.status === 'completed'
+                          ? 'Task completed.'
+                          : 'Analyzing the request…'}
+                      </span>
+                    </li>
+                  )}
+                </ul>
+              )}
             </div>
           )}
           {browserFrame && (

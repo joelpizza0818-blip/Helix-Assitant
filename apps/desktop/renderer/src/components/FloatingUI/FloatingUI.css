@@ -144,6 +144,118 @@
   background: var(--color-void);
 }
 
+/* Minimalist Thinking Progress (DeepSeek / Helix style) */
+.thinking-progress {
+  width: 100%;
+  max-width: 100%;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  margin: 4px 0 10px 0;
+  flex-shrink: 0;
+}
+
+.thinking-progress__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-fog, #94a3b8);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.15s ease;
+  outline: none;
+}
+
+.thinking-progress__toggle:hover {
+  color: var(--color-paper, #f1f5f9);
+}
+
+.thinking-progress__icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: var(--orange, #ee6018);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.thinking-progress__icon.is-active {
+  animation: thinkingAtomPulse 1.8s ease-in-out infinite;
+}
+
+@keyframes thinkingAtomPulse {
+  0%, 100% {
+    opacity: 0.7;
+    transform: scale(0.95);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+.thinking-progress__label {
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: inherit;
+}
+
+.thinking-progress__arrow {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  color: currentColor;
+  opacity: 0.75;
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  transform: rotate(-90deg);
+}
+
+.thinking-progress__arrow.is-open {
+  transform: rotate(0deg);
+}
+
+.thinking-progress__list {
+  list-style: none;
+  margin: 6px 0 12px 6px;
+  padding: 2px 0 2px 14px;
+  border-left: 2px solid rgba(255, 255, 255, 0.15);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.thinking-progress__event {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--color-fog, #94a3b8);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.thinking-progress__event-bullet {
+  color: var(--color-fog, #94a3b8);
+  font-size: 14px;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+.thinking-progress__event--result {
+  color: var(--color-mist, #cbd5e1);
+}
+
+.thinking-progress__event--error {
+  color: var(--color-coral-red, #ff5c5c);
+}
+
 /* Empty State */
 .floating-ui__empty {
   display: flex;
