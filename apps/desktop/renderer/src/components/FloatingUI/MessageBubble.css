@@ -250,7 +250,7 @@
   width: 15px;
   height: 15px;
   flex-shrink: 0;
-  color: #5b8bf7;
+  color: var(--orange, #ee6018);
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
