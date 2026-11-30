@@ -89,6 +89,24 @@ function cleanMarkdownChanges(body: string): string[] {
   return [body.trim().slice(0, 160)];
 }
 
+const CURRENT_RELEASE_NOTES: Release[] = [
+  {
+    version: '0.9.2',
+    tag: 'PUBLISHED RELEASE',
+    date: 'November 2026',
+    title: 'HELIX Mobile v0.9.2 · Android',
+    summary: 'The Android app can select keyless models available on its paired HELIX Desktop.',
+    editions: ['Mobile'],
+    changes: [
+      'Browse and select available keyless provider models from the mobile chat.',
+      'SSH applies the selection to the paired Desktop configuration.',
+      'Relay use requires an updated paired Desktop and a redeployed compatible Worker.',
+      'Signed Android APK variants are published with SHA-256 checksums.',
+    ],
+    releaseUrl: 'https://github.com/joelpizza0818-blip/Helix-Assitant/releases/tag/mobile-v0.9.2',
+  },
+];
+
 const DEFAULT_RELEASES: Release[] = [
   {
     version: '0.2.13',
@@ -159,7 +177,9 @@ export function FeaturesPage() {
     const controller = new AbortController();
     fetchPublicReleaseHistory(controller.signal)
       .then((installers) => {
-        if (active) setReleases(installers.map(releaseFromInstaller));
+        if (active) {
+          setReleases([...CURRENT_RELEASE_NOTES, ...installers.map(releaseFromInstaller)]);
+        }
       })
       .catch((loadError: unknown) => {
         if (active && !controller.signal.aborted) {
