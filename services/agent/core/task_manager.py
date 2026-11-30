@@ -678,6 +678,13 @@ class TaskManager:
                 )
                 if key in request_detail
             }
+            usage = request_detail.get("usage")
+            if isinstance(usage, dict):
+                safe_request["usage"] = {
+                    key: int(usage.get(key) or 0)
+                    for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+                    if isinstance(usage.get(key), (int, float))
+                }
             safe_request["input_summary"] = _safe_model_input_summary(request_detail.get("request"))
             error = request_detail.get("error")
             if isinstance(error, dict):

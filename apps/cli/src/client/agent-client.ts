@@ -361,6 +361,25 @@ export class AgentClient extends EventEmitter {
     this.send('TASK_CANCEL', { task_id: taskId });
   }
 
+  public pauseTask(taskId: string): void {
+    this.send('TASK_PAUSE', { task_id: taskId });
+  }
+
+  public resumeTask(taskId: string): void {
+    this.send('TASK_RESUME', { task_id: taskId });
+  }
+
+  public async getSubagentProfiles(): Promise<Array<Record<string, unknown>>> {
+    const res = await this.request<Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }>('GET_SUBAGENT_PROFILES', {});
+    if (Array.isArray(res)) return res;
+    if (Array.isArray(res?.items)) return res.items;
+    return [];
+  }
+
+  public async createSubagentGroup(name: string, participants: string[]): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>('CREATE_SUBAGENT_GROUP', { name, participants });
+  }
+
   public emergencyStop(): void {
     this.send('TASK_CANCEL_ALL', {});
   }
@@ -371,6 +390,10 @@ export class AgentClient extends EventEmitter {
 
   public rejectAction(requestId: string): void {
     this.send('CONFIRMATION_REJECTED', { request_id: requestId });
+  }
+
+  public answerQuestion(questionId: string, answer: string): void {
+    this.send('ANSWER_USER_QUESTION', { question_id: questionId, answer });
   }
 
   public close(): void {

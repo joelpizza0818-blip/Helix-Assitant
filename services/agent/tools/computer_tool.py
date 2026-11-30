@@ -341,11 +341,20 @@ class ComputerTool(_ComputerActions, BaseTool):
 
     @property
     def name(self) -> str:
-        return "computer.click_element"
+        # ``computer.click_element`` pertenece al Computer Use Engine (activación
+        # semántica por element_id). Esta herramienta heredada busca el control
+        # por descripción visible, así que usa un nombre propio para no pisar el
+        # registro ni confundir al enrutador con dos implementaciones del mismo
+        # nombre.
+        return "computer.click_named_control"
 
     @property
     def description(self) -> str:
-        return "Click a visible named control using UI Automation, then OCR as fallback."
+        return (
+            "Fallback: click a visible named control by its on-screen label "
+            "using UI Automation, then OCR. Prefer computer.find_element with "
+            "computer.click_element, which targets stable element IDs."
+        )
 
     @property
     def permission_level(self) -> str:

@@ -423,3 +423,24 @@ test('supports asynchronous credential encryption and decryption', async () => {
     rmSync(configDirectory, { recursive: true, force: true })
   }
 })
+
+test('sendAgentEvent ignores malformed agent events without a type', () => {
+  const client = new MobileRelayClient('/nonexistent/relay.json', {
+    approvePairing: async () => true,
+    receiveMobileText: async () => true,
+    getMobileSkillSuggestions: async () => [],
+    receiveMobileConfirmation: async () => true,
+    queryMobileSubagent: async () => ({}),
+    receiveMobileVoice: () => true,
+  }, {
+    encrypt: (value) => Buffer.from(value).toString('base64'),
+    decrypt: (value) => Buffer.from(value, 'base64').toString('utf8'),
+  })
+
+  assert.doesNotThrow(() => {
+    client.sendAgentEvent({
+      type: undefined as unknown as string,
+      payload: { conversation_id: 'mobile_abcdefghijklmnopqrstuvwxyz123456' },
+    })
+  })
+})

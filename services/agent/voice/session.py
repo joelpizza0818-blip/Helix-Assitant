@@ -46,9 +46,11 @@ from .protocol import (
     VOICE_STATE,
     VOICE_TRANSCRIPT,
     VOICE_CONFIG,
+    VOICE_COLLABORATION_START,
     VOICE_AUDIO_CHUNK,
     VOICE_CONFIRMATION,
     VOICE_CONFIRMATION_TEXT,
+    VOICE_QUESTION_ANSWER,
     VOICE_INTERRUPT,
     VOICE_MUTE,
     VOICE_PLAYBACK_DONE,
@@ -84,7 +86,7 @@ MAX_HISTORY_MESSAGES = 40
 MAX_LIVE_QUEUE = 3
 MAX_NORMAL_RECORDING_BYTES = VOICE_SAMPLE_RATE * 2 * 120  # 120 seconds
 MAX_SPEECH_SEGMENT_CHARS = 260
-LIVE_CONTINUATION_GRACE_MS = 1_000
+LIVE_CONTINUATION_GRACE_MS = 200
 
 
 def split_speech_segments(text: str, max_chars: int = MAX_SPEECH_SEGMENT_CHARS) -> list[str]:
@@ -181,12 +183,17 @@ class VoiceSession:
             vad_threshold=config.vad_threshold,
         )
         self._normal_pcm = bytearray()
+        self._pending_user_question: Optional[dict[str, Any]] = None
         self._level_meter = AudioLevelMeter()
         self._last_level_sent = 0.0
         self._utterance_queue: asyncio.Queue[Utterance] = asyncio.Queue(maxsize=MAX_LIVE_QUEUE)
         self._worker_task: Optional[asyncio.Task] = None
         self._processing_task: Optional[asyncio.Task] = None
         self._speech_task: Optional[asyncio.Task] = None
+        self._queued_speech_task: Optional[asyncio.Task] = None
+        self._queued_speech: asyncio.Queue[tuple[str, Optional[VoiceState]]] = asyncio.Queue()
+        self._group_speech_task: Optional[asyncio.Task] = None
+        self._group_speech_queue: asyncio.Queue[tuple[str, str, dict]] = asyncio.Queue()
         self._stream_speech_queue: Optional[asyncio.Queue[Optional[str]]] = None
         self._stream_filter: Optional[IncrementalSpeechFilter] = None
         self._stream_task_id: Optional[str] = None
@@ -215,6 +222,8 @@ class VoiceSession:
         self._started_at = time.monotonic()
         self._agent_request_started_at: Optional[float] = None
         self._first_audio_logged = False
+        self.collaboration: dict[str, Any] | None = None
+        self.target_agent_id: str = "helix"
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -259,11 +268,33 @@ class VoiceSession:
         if self.config.server_audio:
             await self._start_server_audio()
         if self.mode is VoiceMode.LIVE and self.config.opening_greeting:
-            await self._submit_user_text(
-                "Inicia esta llamada de voz con un saludo breve y natural en el "
-                "idioma del usuario. Invítalo a comenzar, sin sonar como una "
-                "frase prefabricada y sin iniciar ninguna tarea.",
-                voice_greeting=True,
+            await self._emit_opening_greeting()
+
+    async def _emit_opening_greeting(self) -> None:
+        """Start a live session without consuming a model turn or history."""
+        language = (self.config.language or "").lower()
+        greeting = (
+            "Hola, estoy listo. ¿En qué te ayudo?"
+            if not language or language.startswith("es")
+            else "Hello, I’m ready. How can I help?"
+        )
+        await self._safe_send(
+            server_event(
+                VOICE_ASSISTANT_TEXT,
+                self.session_id,
+                text=greeting,
+                speech_text=greeting,
+                had_code=False,
+                kinds=[],
+                conversation_id=self.conversation_id,
+                harness_greeting=True,
+            )
+        )
+        if self.config.tts_enabled and self.tts is not None:
+            self._start_speech_task(greeting, preserve_state=None)
+        else:
+            await self._safe_send(
+                server_event(VOICE_SPEECH_TEXT, self.session_id, text=greeting)
             )
 
     async def _warmup(self) -> None:
@@ -282,6 +313,8 @@ class VoiceSession:
             await self.state_machine.force(VoiceState.STOPPING, reason)
         self._cancel_task(self._processing_task)
         self._cancel_task(self._speech_task)
+        self._cancel_task(self._queued_speech_task)
+        self._cancel_task(self._group_speech_task)
         self._cancel_task(self._response_watchdog)
         self._cancel_task(self._worker_task)
         self._cancel_task(self._server_consumer_task)
@@ -324,6 +357,8 @@ class VoiceSession:
                 await self._handle_confirmation_click(payload)
             elif message_type == VOICE_CONFIRMATION_TEXT:
                 await self._handle_confirmation_text(payload)
+            elif message_type == VOICE_QUESTION_ANSWER:
+                await self._handle_question_answer(payload)
             elif message_type == VOICE_MUTE:
                 await self.mute()
             elif message_type == VOICE_UNMUTE:
@@ -342,6 +377,8 @@ class VoiceSession:
                 )
             elif message_type == VOICE_CONFIG:
                 await self._apply_config(payload)
+            elif message_type == VOICE_COLLABORATION_START:
+                await self._start_collaboration(payload)
             elif message_type in {VOICE_SESSION_START, VOICE_SESSION_STOP}:
                 # The manager owns creation and destruction.
                 return
@@ -355,8 +392,34 @@ class VoiceSession:
                 "VOICE_MESSAGE_FAILED", f"The voice request failed ({type(error).__name__}).", recoverable=True
             )
 
+    async def _start_collaboration(self, payload: dict[str, Any]) -> None:
+        group_id = payload.get("group_id")
+        profile_ids = payload.get("profile_ids", [])
+        if group_id is not None and (not isinstance(group_id, str) or not group_id.strip()):
+            raise VoiceProtocolError("group_id must be a non-empty string.")
+        if not isinstance(profile_ids, list) or any(not isinstance(item, str) for item in profile_ids):
+            raise VoiceProtocolError("profile_ids must be a list of strings.")
+        if group_id is None and not profile_ids:
+            raise VoiceProtocolError("Select a group or at least one agent.")
+        if len(profile_ids) > 5:
+            raise VoiceProtocolError("Live collaboration supports up to 5 agents.")
+        self.collaboration = {
+            "group_id": group_id,
+            "profile_ids": profile_ids[:5],
+            "started_at": time.time(),
+        }
+        await self._safe_send(server_event(
+            VOICE_STATE,
+            self.session_id,
+            state=self.state.value,
+            collaboration=self.collaboration,
+        ))
+
     async def _apply_config(self, payload: dict) -> None:
         # Only non-destructive runtime options are mutable mid-session.
+        target_agent_id = payload.get("target_agent_id")
+        if isinstance(target_agent_id, str) and target_agent_id.strip():
+            self.target_agent_id = target_agent_id.strip()
         new_voice = payload.get("voice_id")
         if isinstance(new_voice, str) and new_voice.strip():
             self.config = VoiceConfig(
@@ -561,6 +624,10 @@ class VoiceSession:
             await self._handle_confirmation_outcome(outcome, pending_count=len(pending))
             return
 
+        if self._pending_user_question is not None:
+            await self._resolve_voice_question(transcript)
+            return
+
         if self._awaiting_agent_response and self._interrupt_requested:
             self._pending_interruption_texts.append(transcript)
             return
@@ -588,6 +655,8 @@ class VoiceSession:
                     "conversation_id": self.conversation_id,
                     "conversation_history": list(self.history),
                     "voice_greeting": voice_greeting,
+                    "target_agent_id": self.target_agent_id,
+                    "target_agent_ids": list(self.collaboration.get("profile_ids", [])) if self.collaboration else [],
                 },
             )
         except Exception as error:
@@ -635,13 +704,150 @@ class VoiceSession:
     # ------------------------------------------------------------------
 
     async def on_orchestration_text_delta(self, payload: dict) -> None:
-        """El narrador no lee el streaming.
+        """Queue only complete, user-visible prose while the answer streams."""
+        if self._closed or self._interrupt_requested:
+            return
+        if payload.get("conversation_id") not in (None, self.conversation_id):
+            return
+        delta = payload.get("delta")
+        if not isinstance(delta, str) or not delta:
+            return
+        task_id = payload.get("task_id")
+        if not isinstance(task_id, str) or not task_id:
+            return
+        if self._stream_task_id not in (None, task_id):
+            await self._abort_streamed_response()
+        if self._stream_task_id is None:
+            self._stream_task_id = task_id
+            self._stream_filter = IncrementalSpeechFilter()
+        for segment in self._stream_filter.feed(delta):
+            self._enqueue_stream_speech(segment)
 
-        Los fragmentos contienen traza de pensamiento, pasos del agente y
-        registro de actividad mientras aún ocurren.  Solo se sintetiza la
-        respuesta final en ``on_orchestration_completed``.
-        """
-        return
+    async def on_group_message(self, message: dict) -> None:
+        """Queue an internal group turn so every participant is heard in order."""
+        if self._closed or not isinstance(message, dict):
+            return
+        text = str(message.get("content") or "").strip()
+        if not text:
+            return
+        sender_id = str(message.get("sender_id") or "helix")
+        sender_name = str(message.get("sender_name") or "HELIX")
+        await self._group_speech_queue.put((sender_id, sender_name, message))
+        if self._group_speech_task is None or self._group_speech_task.done():
+            self._group_speech_task = asyncio.create_task(
+                self._drain_group_speech(), name=f"voice-group-speech-{self.session_id}"
+            )
+
+    async def _drain_group_speech(self) -> None:
+        while not self._closed:
+            try:
+                sender_id, sender_name, message = await asyncio.wait_for(
+                    self._group_speech_queue.get(), timeout=0.5
+                )
+            except asyncio.TimeoutError:
+                if self._group_speech_queue.empty():
+                    return
+                continue
+            text = filter_for_speech(str(message.get("content") or "")).text
+            if not text:
+                continue
+            is_helix = sender_id.casefold() in {"helix", "main", "user"}
+            speaker_color = "#ee6018" if is_helix else str(message.get("color") or "#02b8cc")
+            speaker_role = None if is_helix else str(message.get("role") or "agent")
+            mentions = message.get("mentions") if isinstance(message.get("mentions"), list) else []
+            target_id = message.get("recipient_id") or (mentions[0] if mentions else None)
+            is_cross_agent = bool(
+                isinstance(target_id, str)
+                and target_id.strip()
+                and target_id.casefold() not in {"user", "all"}
+                and target_id.casefold() != sender_id.casefold()
+            )
+            utterance_kind = str(
+                message.get("utterance_kind")
+                or ("cross_agent" if is_cross_agent else "response")
+            )
+            await self._safe_send(server_event(
+                VOICE_ASSISTANT_TEXT,
+                self.session_id,
+                text=text,
+                speech_text=text,
+                had_code=False,
+                conversation_id=self.conversation_id,
+                agent_id=sender_id,
+                agent_name=sender_name,
+                agent_color=speaker_color,
+                agent_role=speaker_role,
+                target_agent_id=target_id,
+                target_agent_name=message.get("recipient_name") or target_id,
+                utterance_kind=utterance_kind,
+                group_id=message.get("group_id"),
+                internal_turn=True,
+            ))
+            if self.config.tts_enabled and self.tts is not None:
+                voice_id = str(message.get("voice_id") or self._voice_for_agent(sender_id) or "") or None
+                await self._speak(text, preserve_state=None, voice_id=voice_id)
+
+    async def on_subagent_lifecycle(self, event_name: str, payload: dict) -> None:
+        """Narrate real-time subagent execution, completion, and dialogued failures."""
+        if self._closed or self.mode is not VoiceMode.LIVE:
+            return
+        if (
+            self.collaboration is None
+            and payload.get("conversation_id") not in (None, self.conversation_id)
+        ):
+            return
+        agent_id = str(payload.get("profile_id") or payload.get("agent_id") or "subagent")
+        agent_name = str(payload.get("name") or payload.get("profile_id") or "Especialista")
+        agent_color = str(payload.get("color") or "#02b8cc")
+        agent_role = str(payload.get("role") or "specialist")
+
+        if event_name == "SUBAGENT_SPAWNED":
+            task_desc = str(payload.get("task") or payload.get("current_action") or "").strip()
+            content = (
+                f"{agent_name} se une a la llamada para encargarse de: {task_desc[:140]}."
+                if task_desc
+                else f"{agent_name} comenzó su tarea en la llamada."
+            )
+            utterance_kind = "task_update"
+        elif event_name == "SUBAGENT_FAILED":
+            err = str(payload.get("error") or payload.get("message") or "un error inesperado").strip()
+            content = (
+                f"Reporto un fallo en mi parte: {err[:160]}. "
+                "¿Quieres que lo reintente o cambiamos de estrategia?"
+            )
+            utterance_kind = "failure_report"
+        elif event_name == "SUBAGENT_COMPLETED":
+            summary = str(payload.get("result_summary") or payload.get("summary") or "").strip()
+            if not summary:
+                return
+            content = f"Terminé mi parte: {summary[:220]}"
+            utterance_kind = "response"
+        else:
+            return
+
+        await self.on_group_message(
+            {
+                "sender_id": agent_id,
+                "sender_name": agent_name,
+                "color": agent_color,
+                "role": agent_role,
+                "content": content,
+                "utterance_kind": utterance_kind,
+                "group_id": self.collaboration.get("group_id") if self.collaboration else None,
+            }
+        )
+
+    @staticmethod
+    def _voice_for_agent(sender_id: str) -> Optional[str]:
+        # Stable local identities for collaborators. The selected session
+        # voice is still used for the individual HELIX turn; collaborators
+        # explicitly receive their own voice when one is available.
+        voices = {
+            "harvey": "Microsoft Sabina Desktop - Spanish (Mexico)",
+            "joel": "Microsoft David Desktop - English (United States)",
+            "flowbot": "Microsoft Zira Desktop - English (United States)",
+        }
+        return voices.get(sender_id.casefold())
 
     async def on_orchestration_completed(self, payload: dict) -> None:
         if self._closed:
@@ -701,6 +907,10 @@ class VoiceSession:
                 kinds=list(filtered.kinds),
                 task_id=payload.get("task_id"),
                 conversation_id=self.conversation_id,
+                agent_id=payload.get("agent_id") or payload.get("profile_id") or "helix",
+                agent_name=payload.get("agent_name") or payload.get("profile_name") or "HELIX",
+                agent_color=payload.get("agent_color") or "#ee6018",
+                agent_role=payload.get("agent_role") or payload.get("role"),
             )
         )
         if not self.config.tts_enabled or self.tts is None:
@@ -737,6 +947,26 @@ class VoiceSession:
                 await self._submit_user_text(pending_text)
                 return
         error_code = str(payload.get("error") or "AGENT_FAILED")
+        error_detail = str(payload.get("message") or "").strip()
+        dialogued_failure = (
+            f"Tuve un problema al ejecutar esto ({error_detail or error_code}). "
+            "¿Quieres que lo intente de otra forma o prefieres ajustar la instrucción?"
+        )
+        await self._safe_send(
+            server_event(
+                VOICE_ASSISTANT_TEXT,
+                self.session_id,
+                text=dialogued_failure,
+                speech_text=dialogued_failure,
+                had_code=False,
+                conversation_id=self.conversation_id,
+                agent_id=payload.get("agent_id") or "helix",
+                agent_name=payload.get("agent_name") or "HELIX",
+                agent_color=payload.get("agent_color") or "#d4544a",
+                agent_role=payload.get("agent_role") or "orchestrator",
+                utterance_kind="failure_report",
+            )
+        )
         await self._send_error(
             "AGENT_FAILED",
             f"The agent could not complete that request ({error_code}).",
@@ -744,7 +974,7 @@ class VoiceSession:
         )
         if self.config.tts_enabled and self.tts is not None:
             self._start_speech_task(
-                "I could not complete that request. The details are on screen.",
+                dialogued_failure,
                 preserve_state=None,
             )
         else:
@@ -993,6 +1223,87 @@ class VoiceSession:
         )
         await self._handle_confirmation_outcome(outcome, pending_count=len(pending))
 
+    async def on_user_question(self, payload: dict[str, Any]) -> None:
+        """Narrate a question card so Live Audio users can answer hands-free."""
+        if self._closed or self.mode is not VoiceMode.LIVE:
+            return
+        question = str(payload.get("question") or "").strip()
+        options = payload.get("options") or []
+        if not question:
+            return
+        self._pending_user_question = dict(payload)
+        lines = [question]
+        for option in options:
+            if not isinstance(option, dict):
+                continue
+            key = str(option.get("key") or "").strip().lower()
+            label = str(option.get("label") or "").strip()
+            if not key or not label:
+                continue
+            if option.get("free_text") or key == "d":
+                label = "dime tu respuesta"
+            lines.append(f"Opción {key}: {label}")
+        speech_text = ". ".join(lines)
+        await self._safe_send(server_event(
+            VOICE_ASSISTANT_TEXT,
+            self.session_id,
+            text=speech_text,
+            speech_text=speech_text,
+            question_id=payload.get("id"),
+            question=question,
+            options=options,
+            agent_id=payload.get("agent_id") or "helix",
+            agent_name=payload.get("agent_name") or "HELIX",
+            agent_color=payload.get("agent_color") or "#ee6018",
+            utterance_kind="question",
+        ))
+        self._start_speech_task(speech_text, preserve_state=VoiceState.LISTENING)
+
+    async def _handle_question_answer(self, payload: dict[str, Any]) -> None:
+        if self._pending_user_question is None:
+            await self._send_error("NO_PENDING_QUESTION", "There is no question waiting for an answer.", recoverable=True)
+            return
+        await self._publish_question_answer(payload.get("key"), payload.get("text"))
+
+    async def _resolve_voice_question(self, text: str) -> None:
+        pending = self._pending_user_question or {}
+        normalized = text.strip().casefold()
+        options = [option for option in (pending.get("options") or []) if isinstance(option, dict)]
+        selected = None
+        for option in options:
+            key = str(option.get("key") or "").strip().casefold()
+            label = str(option.get("label") or "").strip()
+            if normalized == key or normalized == label.casefold() or normalized.startswith(f"{key} "):
+                selected = option
+                break
+        if selected is None:
+            free = next((option for option in options if option.get("free_text")), None)
+            if free is None:
+                await self._send_error("QUESTION_OPTION_NOT_RECOGNIZED", "No reconocí una opción. Di la letra o el texto de una opción.", recoverable=True)
+                return
+            selected = free
+            await self._publish_question_answer(selected.get("key"), text)
+            return
+        await self._publish_question_answer(selected.get("key"), selected.get("label"))
+
+    async def _publish_question_answer(self, key: Any, text: Any) -> None:
+        pending = self._pending_user_question
+        if pending is None:
+            await self._send_error("NO_PENDING_QUESTION", "There is no question waiting for an answer.", recoverable=True)
+            return
+        key_value = str(key or "").strip().casefold()
+        options = [option for option in (pending.get("options") or []) if isinstance(option, dict)]
+        if not any(str(option.get("key") or "").strip().casefold() == key_value for option in options):
+            await self._send_error("QUESTION_OPTION_INVALID", "That question option is no longer available.", recoverable=True)
+            return
+        answer_text = str(text or "").strip()
+        self._pending_user_question = None
+        await self.event_bus.publish("USER_QUESTION_ANSWER", {
+            "request_id": pending.get("id"),
+            "key": key_value,
+            "text": answer_text,
+        })
+
     # ------------------------------------------------------------------
     # Speech synthesis and playback
     # ------------------------------------------------------------------
@@ -1002,13 +1313,38 @@ class VoiceSession:
     ) -> None:
         if not text.strip():
             return
+        if self.collaboration and len(self.collaboration.get("profile_ids", [])) > 1:
+            self._queued_speech.put_nowait((text, preserve_state))
+            if self._queued_speech_task is None or self._queued_speech_task.done():
+                self._queued_speech_task = asyncio.create_task(
+                    self._drain_speech_queue(),
+                    name=f"voice-collaboration-speech-{self.session_id}",
+                )
+            return
         self._cancel_task(self._speech_task)
         self._speech_task = asyncio.create_task(
-            self._speak(text, preserve_state=preserve_state),
+            self._speak(text, preserve_state=preserve_state, voice_id=None),
             name=f"voice-speak-{self.session_id}",
         )
 
-    async def _speak(self, text: str, *, preserve_state: Optional[VoiceState]) -> None:
+    async def _drain_speech_queue(self) -> None:
+        while not self._closed:
+            try:
+                text, preserve_state = await asyncio.wait_for(
+                    self._queued_speech.get(), timeout=0.5
+                )
+            except asyncio.TimeoutError:
+                if self._queued_speech.empty():
+                    return
+                continue
+            if self._speech_task is not None and not self._speech_task.done():
+                try:
+                    await self._speech_task
+                except asyncio.CancelledError:
+                    pass
+            await self._speak(text, preserve_state=preserve_state, voice_id=None)
+
+    async def _speak(self, text: str, *, preserve_state: Optional[VoiceState], voice_id: Optional[str] = None) -> None:
         if self._closed:
             return
         self._speech_active = True
@@ -1037,7 +1373,7 @@ class VoiceSession:
                 self._speech_segments.append(segment)
                 try:
                     wav = await self.tts.synthesize_wav(
-                        segment_text, getattr(self.config, "voice_id", None)
+                        segment_text, voice_id or getattr(self.config, "voice_id", None)
                     )
                 except VoiceProviderError as error:
                     logger.warning("TTS unavailable: %s", error)

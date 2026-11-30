@@ -9,14 +9,19 @@ from unittest.mock import AsyncMock
 import pytest
 
 import services.agent.tools.browser_control_tool as browser_control_module
+from services.agent.browser import virtual_cursor
 from services.agent.browser.browser_session import BrowserSession
+from services.agent.browser.input_controller import BrowserInputController
 from services.agent.browser.observer import BrowserObservation
 from services.agent.browser.state_validator import BrowserStateValidator
+from services.agent.core.browser_page_context import clear_current_page
 from services.agent.core.react_loop import ReActLoop
 from services.agent.security.permission_manager import PermissionManager
 from services.agent.core.tool_registry import ToolRegistry
 from services.agent.memory.user_memory_manager import UserMemoryManager
 from services.agent.tools.browser_control_tool import BrowserControlTool
+from services.agent.tools.browser_page_tool import BrowserPageTool
+from services.agent.tools.base_tool import ToolResult
 from services.agent.tools.memory_tool import UserMemoryTool
 
 
@@ -400,24 +405,26 @@ class FakeBrowserSession:
     async def screenshot(self):
         return b"image-bytes"
 
-    async def move_mouse(self, x, y):
+    async def move_mouse(self, x, y, *, scroll_into_view=False):
         self.mouse_actions.append(("move", x, y))
 
-    async def click_at(self, x, y, button):
+    async def click_at(self, x, y, button, *, scroll_into_view=False):
         self.mouse_actions.append(("click", x, y, button))
 
-    async def double_click_at(self, x, y):
+    async def double_click_at(self, x, y, *, scroll_into_view=False):
         self.mouse_actions.append(("double_click", x, y))
 
-    async def drag(self, x, y, end_x, end_y):
+    async def drag(self, x, y, end_x, end_y, *, scroll_into_view=False):
         self.mouse_actions.append(("drag", x, y, end_x, end_y))
 
-    async def scroll_at(self, x, y, direction, amount):
+    async def scroll_at(self, x, y, direction, amount, *, scroll_into_view=False):
         self.mouse_actions.append(("scroll", x, y, direction, amount))
 
 
 @pytest.mark.asyncio
 async def test_browser_control_validates_urls_and_does_not_submit_unless_requested(monkeypatch):
+    monkeypatch.setattr(BrowserSession, "default_browser_target", "isolated")
+    monkeypatch.setenv("HELIX_BROWSER_CONTROL_MODE", "playwright")
     tool = BrowserControlTool()
     session = FakeBrowserSession()
     session.visited = "https://example.org/start"
@@ -453,6 +460,8 @@ async def test_browser_control_validates_urls_and_does_not_submit_unless_request
 async def test_browser_navigation_does_not_observe_internal_start_page(
     monkeypatch, initial_url
 ):
+    monkeypatch.setattr(BrowserSession, "default_browser_target", "isolated")
+    monkeypatch.setenv("HELIX_BROWSER_CONTROL_MODE", "playwright")
     tool = BrowserControlTool()
     session = FakeBrowserSession()
     session.visited = initial_url
@@ -484,6 +493,8 @@ async def test_browser_navigation_does_not_observe_internal_start_page(
 
 @pytest.mark.asyncio
 async def test_browser_control_reports_failed_action_without_automatic_retry(monkeypatch):
+    monkeypatch.setattr(BrowserSession, "default_browser_target", "isolated")
+    monkeypatch.setenv("HELIX_BROWSER_CONTROL_MODE", "playwright")
     tool = BrowserControlTool()
     session = FakeBrowserSession()
     session.visited = "https://example.org/form"
@@ -550,7 +561,9 @@ def test_browser_state_validator_reports_unchanged_observation_informationally()
 
 
 @pytest.mark.asyncio
-async def test_browser_control_always_uses_playwright_for_legacy_extension_setting(monkeypatch):
+async def test_browser_control_uses_playwright_for_isolated_browser_target(monkeypatch):
+    monkeypatch.setattr(BrowserSession, "default_browser_target", "isolated")
+    monkeypatch.setenv("HELIX_BROWSER_CONTROL_MODE", "playwright")
     tool = BrowserControlTool()
     session = FakeBrowserSession()
     monkeypatch.setenv("HELIX_BROWSER_CONTROL_MODE", "extension")
@@ -559,7 +572,7 @@ async def test_browser_control_always_uses_playwright_for_legacy_extension_setti
         return session
 
     monkeypatch.setattr(tool, "_get_or_create_session", use_fake_session)
-    tool.configure({"browser_control_mode": "extension"})
+    tool.configure({"browser_target": "isolated"})
     result = await tool.execute({"action": "navigate", "url": "example.org"})
 
     assert result.success
@@ -610,7 +623,6 @@ async def test_browser_control_restarts_a_disconnected_persistent_session(monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason="Browser control now uses Playwright exclusively.")
 async def test_browser_control_forwards_form_label_to_companion(monkeypatch):
     tool = BrowserControlTool()
     commands = []
@@ -654,7 +666,6 @@ async def test_browser_control_forwards_form_label_to_companion(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason="Browser control now uses Playwright exclusively.")
 async def test_companion_coordinate_action_returns_post_action_screenshot(monkeypatch):
     tool = BrowserControlTool()
     commands = []
@@ -699,7 +710,6 @@ async def test_companion_coordinate_action_returns_post_action_screenshot(monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason="Browser control now uses Playwright exclusively.")
 async def test_browser_control_rejects_stale_numeric_control_indices(monkeypatch):
     tool = BrowserControlTool()
     monkeypatch.setenv("HELIX_BROWSER_CONTROL_MODE", "extension")
@@ -716,13 +726,12 @@ async def test_browser_control_rejects_stale_numeric_control_indices(monkeypatch
         "action": "click",
         "selector": "2",
     })
-
-    assert not result.success
-    assert "stale" in result.error.lower()
+    assert result.success is False
+    assert "Numbered browser controls can become stale" in result.error
+    assert "exact selector" in result.error
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason="Browser control now uses Playwright exclusively.")
 async def test_browser_control_fails_clearly_when_extension_is_not_connected(monkeypatch):
     tool = BrowserControlTool()
     monkeypatch.setenv("HELIX_BROWSER_CONTROL_MODE", "extension")
@@ -731,13 +740,12 @@ async def test_browser_control_fails_clearly_when_extension_is_not_connected(mon
     monkeypatch.setattr(tool, "_get_or_create_session", lambda: pytest.fail("Playwright fallback was used"))
 
     result = await tool.execute({"action": "navigate", "url": "example.org"})
-
-    assert not result.success
-    assert "extension is not connected" in result.error
+    assert result.success is False
+    assert "Main browser control is enabled" in result.error
+    assert "Desktop Companion is not connected" in result.error
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason="Browser control now uses Playwright exclusively.")
 async def test_browser_control_recovers_when_browser_restart_clears_managed_tab(monkeypatch):
     tool = BrowserControlTool()
     requests = []
@@ -785,11 +793,10 @@ async def test_browser_control_recovers_when_browser_restart_clears_managed_tab(
         "selector": '[data-helix-control="helix-2"]',
     })
 
-    assert not result.success
-    assert result.output is None
-    assert "not retried" in result.error
-    assert "verify the page before issuing a new action" in result.error
-    assert "https://example.org/inbox" in result.error
+    assert result.success is False
+    message = result.error or ""
+    assert "not retried" in message
+    assert "verify the page before issuing a new action" in message
     assert ("POST", "/control", {
         "action": "open_session",
         "url": "https://example.org/inbox",
@@ -801,6 +808,184 @@ async def test_browser_control_recovers_when_browser_restart_clears_managed_tab(
         for method, _path, payload in requests
     )
     assert browser_control_module._active_extension_session_id == "9"
+
+
+@pytest.mark.asyncio
+async def test_create_own_tab_reuses_the_single_managed_tab(monkeypatch):
+    tool = BrowserControlTool()
+    commands = []
+    monkeypatch.setenv("HELIX_BROWSER_CONTROL_MODE", "extension")
+    monkeypatch.setenv("HELIX_BROWSER_EXTENSION_TOKEN", "a" * 64)
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_id", "42")
+    monkeypatch.setattr(
+        browser_control_module,
+        "_active_extension_session_url",
+        "https://example.org/start",
+    )
+    monkeypatch.setattr(browser_control_module, "_extension_snapshot_failure", None)
+
+    def fake_request(method, path, payload=None):
+        assert method == "GET" and path == "/status"
+        return {"connected": True}
+
+    async def fake_command(command):
+        commands.append(dict(command))
+        if command["action"] == "navigate":
+            return {"url": command["url"]}
+        if command["action"] == "snapshot":
+            return {
+                "title": "Search results",
+                "url": "https://example.org/search",
+                "text": "Results",
+                "links": [],
+                "forms": [],
+            }
+        if command["action"] == "screenshot":
+            encoded = base64.b64encode(b"reused-tab-frame").decode("ascii")
+            return {"data_url": f"data:image/jpeg;base64,{encoded}"}
+        pytest.fail(f"Unexpected browser companion command: {command}")
+
+    monkeypatch.setattr(tool, "_extension_request", fake_request)
+    monkeypatch.setattr(tool, "_extension_command", fake_command)
+
+    result = await tool.execute({
+        "action": "create_own_tab",
+        "url": "https://example.org/search",
+    })
+
+    assert result.success
+    assert result.output["reused_managed_tab"] is True
+    assert result.output["url"] == "https://example.org/search"
+    assert browser_control_module._active_extension_session_id == "42"
+    assert commands[0] == {
+        "action": "navigate",
+        "session_id": "42",
+        "url": "https://example.org/search",
+    }
+    assert not any(command["action"] == "create_own_tab" for command in commands)
+
+
+@pytest.mark.asyncio
+async def test_snapshot_failure_blocks_browser_actions_until_close(monkeypatch):
+    tool = BrowserControlTool()
+    commands = []
+    snapshot_failures = {"remaining": 1}
+    monkeypatch.setenv("HELIX_BROWSER_CONTROL_MODE", "extension")
+    monkeypatch.setenv("HELIX_BROWSER_EXTENSION_TOKEN", "a" * 64)
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_id", "104")
+    monkeypatch.setattr(
+        browser_control_module,
+        "_active_extension_session_url",
+        "https://example.org/booking",
+    )
+    monkeypatch.setattr(browser_control_module, "_extension_snapshot_failure", None)
+
+    def fake_request(method, path, payload=None):
+        assert method == "GET" and path == "/status"
+        return {"connected": True}
+
+    async def fake_command(command):
+        commands.append(dict(command))
+        action = command["action"]
+        if action == "snapshot":
+            if snapshot_failures["remaining"]:
+                snapshot_failures["remaining"] -= 1
+                raise RuntimeError("The managed page did not return a browser snapshot.")
+            return {
+                "title": "Recovered page",
+                "url": "https://example.org/booking",
+                "text": "Page available again",
+                "links": [],
+                "forms": [],
+            }
+        if action == "screenshot":
+            encoded = base64.b64encode(b"frame").decode("ascii")
+            return {"data_url": f"data:image/jpeg;base64,{encoded}"}
+        if action == "adopt_active_tab":
+            return {"session_id": "105", "url": "https://example.org/booking"}
+        if action == "close":
+            return {"closed": True}
+        return {"clicked": True}
+
+    monkeypatch.setattr(tool, "_extension_request", fake_request)
+    monkeypatch.setattr(tool, "_extension_command", fake_command)
+
+    result = await tool.execute({"action": "click", "selector": "#book"})
+
+    assert result.success
+    assert result.output["page_status"] == "unavailable"
+    assert "Stop this web investigation" in result.output["page_warning"]
+
+    blocked = await tool.execute({"action": "get_content"})
+
+    assert not blocked.success
+    assert "Stop this web investigation" in blocked.error
+    assert "Do not open another site" in blocked.error
+    assert [command["action"] for command in commands] == [
+        "click", "snapshot", "screenshot",
+    ]
+
+    closed = await tool.execute({"action": "close"})
+
+    assert closed.success
+    assert browser_control_module._extension_snapshot_failure is None
+
+    recovered = await tool.execute({"action": "get_content"})
+
+    assert recovered.success
+    assert [command["action"] for command in commands][-2:] == [
+        "adopt_active_tab", "snapshot",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_new_companion_tab_is_closed_when_no_snapshot_is_published(monkeypatch):
+    tool = BrowserControlTool()
+    commands = []
+    monkeypatch.setenv("HELIX_BROWSER_CONTROL_MODE", "extension")
+    monkeypatch.setenv("HELIX_BROWSER_EXTENSION_TOKEN", "a" * 64)
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_id", None)
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_url", None)
+    monkeypatch.setattr(browser_control_module, "_extension_snapshot_failure", None)
+
+    def fake_request(method, path, payload=None):
+        assert method == "GET" and path == "/status"
+        return {"connected": True}
+
+    async def fake_command(command):
+        commands.append(dict(command))
+        if command["action"] == "create_own_tab":
+            return {"session_id": "77", "url": command["url"]}
+        if command["action"] == "snapshot":
+            raise RuntimeError(
+                "The new HELIX tab opened but did not publish a page snapshot."
+            )
+        if command["action"] == "close":
+            return {"closed": True}
+        pytest.fail(f"Unexpected browser companion command: {command}")
+
+    monkeypatch.setattr(tool, "_extension_request", fake_request)
+    monkeypatch.setattr(tool, "_extension_command", fake_command)
+
+    result = await tool.execute({
+        "action": "create_own_tab",
+        "url": "https://example.org/hotels",
+    })
+
+    assert not result.success
+    assert "Stop this web investigation" in result.error
+    assert {"action": "close", "session_id": "77"} in commands
+    assert browser_control_module._active_extension_session_id is None
+    assert browser_control_module._extension_snapshot_failure is not None
+
+    blocked = await tool.execute({
+        "action": "navigate",
+        "url": "https://example.org/other",
+    })
+
+    assert not blocked.success
+    assert "Do not open another site" in blocked.error
+    assert not any(command["action"] == "open_session" for command in commands)
 
 
 def test_browser_control_validates_virtual_mouse_coordinates():
@@ -819,6 +1004,176 @@ def test_browser_control_validates_virtual_mouse_coordinates():
         "y": 20,
         "target_description": "x" * 301,
     })
+
+
+@pytest.mark.asyncio
+async def test_first_companion_navigation_opens_managed_session_without_adopting_options_page(
+    monkeypatch,
+):
+    tool = BrowserControlTool()
+    requests = []
+    monkeypatch.setenv("HELIX_BROWSER_EXTENSION_TOKEN", "a" * 64)
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_id", None)
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_url", None)
+
+    def fake_request(method, path, payload=None):
+        requests.append((method, path, payload))
+        if method == "GET":
+            return {"connected": True}
+        if payload["action"] == "open_session":
+            return {
+                "ok": True,
+                "result": {"session_id": "42", "url": "https://example.org"},
+            }
+        if payload["action"] == "snapshot":
+            return {
+                "ok": True,
+                "result": {
+                    "title": "Example Domain",
+                    "url": "https://example.org",
+                    "text": "Example Domain",
+                },
+            }
+        if payload["action"] == "screenshot":
+            return {"ok": True, "result": {"data_url": "data:image/jpeg;base64,ZmFrZQ=="}}
+        pytest.fail(f"Unexpected browser companion request: {payload}")
+
+    monkeypatch.setattr(tool, "_extension_request", fake_request)
+    result = await tool._execute_with_extension({
+        "action": "navigate",
+        "url": "https://example.org",
+    })
+
+    assert result.success
+    assert result.output["url"] == "https://example.org"
+    assert ("POST", "/control", {
+        "action": "open_session",
+        "url": "https://example.org",
+    }) in requests
+    assert not any(
+        method == "POST"
+        and payload.get("action") == "adopt_active_tab"
+        for method, _path, payload in requests
+    )
+
+
+@pytest.mark.asyncio
+async def test_first_companion_screenshot_adopts_active_page_and_preserves_snapshot(monkeypatch):
+    tool = BrowserControlTool()
+    requests = []
+    clear_current_page()
+    monkeypatch.setenv("HELIX_BROWSER_EXTENSION_TOKEN", "a" * 64)
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_id", None)
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_url", None)
+
+    def fake_request(method, path, payload=None):
+        requests.append((method, path, payload))
+        if method == "GET":
+            return {"connected": True}
+        if payload["action"] == "adopt_active_tab":
+            return {
+                "ok": True,
+                "result": {"session_id": "42", "url": "https://github.com/"},
+            }
+        if payload["action"] == "snapshot":
+            return {
+                "ok": True,
+                "result": {
+                    "title": "GitHub",
+                    "url": "https://github.com/",
+                    "text": "Dashboard",
+                    "links": [],
+                    "forms": [],
+                },
+            }
+        if payload["action"] == "screenshot":
+            return {"ok": False, "error": "Chrome did not return a browser screenshot."}
+        pytest.fail(f"Unexpected browser companion request: {payload}")
+
+    monkeypatch.setattr(tool, "_extension_request", fake_request)
+    result = await tool._execute_with_extension({"action": "screenshot"})
+
+    assert not result.success
+    assert "page snapshot was captured" in result.error
+    assert browser_control_module._active_extension_session_id == "42"
+    assert [payload["action"] for _method, _path, payload in requests if payload] == [
+        "adopt_active_tab",
+        "snapshot",
+        "screenshot",
+    ]
+
+    page_result = await BrowserPageTool().execute({})
+    assert page_result.success
+    assert page_result.output["url"] == "https://github.com/"
+    assert page_result.output["visible_text"] == "Dashboard"
+    clear_current_page()
+
+
+@pytest.mark.asyncio
+async def test_navigation_succeeds_when_companion_screenshot_is_unavailable(monkeypatch):
+    tool = BrowserControlTool()
+    monkeypatch.setenv("HELIX_BROWSER_EXTENSION_TOKEN", "a" * 64)
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_id", None)
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_url", None)
+
+    def fake_request(method, path, payload=None):
+        if method == "GET":
+            return {"connected": True}
+        if payload["action"] == "open_session":
+            return {
+                "ok": True,
+                "result": {"session_id": "42", "url": "https://github.com/"},
+            }
+        if payload["action"] == "snapshot":
+            return {
+                "ok": True,
+                "result": {
+                    "title": "GitHub",
+                    "url": "https://github.com/",
+                    "text": "Dashboard",
+                    "links": [],
+                    "forms": [],
+                },
+            }
+        if payload["action"] == "screenshot":
+            return {"ok": False, "error": "Chrome did not return a browser screenshot."}
+        pytest.fail(f"Unexpected browser companion request: {payload}")
+
+    monkeypatch.setattr(tool, "_extension_request", fake_request)
+    result = await tool._execute_with_extension({
+        "action": "navigate",
+        "url": "https://github.com/",
+    })
+
+    assert result.success
+    assert result.output["page"]["text"] == "Dashboard"
+    assert result.output["screenshot_status"] == "unavailable"
+    assert "page snapshot is still available" in result.output["screenshot_warning"]
+
+
+@pytest.mark.asyncio
+async def test_main_browser_target_routes_control_to_paired_debugger_companion(monkeypatch):
+    tool = BrowserControlTool()
+    calls = []
+
+    async def fake_extension(params):
+        calls.append(params)
+        return ToolResult(
+            success=True,
+            output={"action": params["action"], "screenshot_bytes": b"frame"},
+        )
+
+    monkeypatch.setattr(tool, "_execute_with_extension", fake_extension)
+    monkeypatch.setattr(BrowserSession, "default_browser_target", "main")
+    tool.configure({"browser_target": "main"})
+
+    result = await tool.execute({"action": "navigate", "url": "example.org"})
+
+    assert result.success
+    assert calls == [{"action": "navigate", "url": "example.org"}]
+    assert result.output["browser_target"] == "main"
+    assert result.output["browser_connection"] == "chrome_debugger_extension"
+    assert os.environ["HELIX_BROWSER_CONTROL_MODE"] == "extension"
 
 
 class FakePageMouse:
@@ -1068,5 +1423,182 @@ async def test_browser_session_routes_virtual_mouse_with_viewport_bounds():
     assert session._page.evaluations[0][1] == {"x": 120, "y": 80, "clicked": False}
     assert "opacity:1; transform:translate3d(16px,16px,0)" in BrowserSession._VIRTUAL_CURSOR_SCRIPT
     assert "addEventListener('mousemove'" not in BrowserSession._VIRTUAL_CURSOR_SCRIPT
+    assert "host.__helixCursor = cursor;" in BrowserSession._VIRTUAL_CURSOR_SCRIPT
+    assert "host.__helixCursor = cursor;" in virtual_cursor.VIRTUAL_CURSOR_INJECTION_JS
     with pytest.raises(ValueError, match="outside the page viewport"):
         await session.move_mouse(800, 600)
+
+
+@pytest.mark.asyncio
+async def test_browser_e2e_dom_state_reads_cursor_transform_from_host_reference():
+    class DomStatePage(FakePage):
+        async def evaluate(self, script, argument=None):
+            self.evaluations.append((script, argument))
+            return {"cursorTransform": "translate3d(120px, 80px, 0)"}
+
+    session = BrowserSession(headless=True)
+    session._page = DomStatePage()
+
+    state = await session.e2e_dom_state()
+    script = session._page.evaluations[0][0]
+
+    assert "__helixCursor" in script
+    assert "shadowRoot" in script
+    assert state["cursorTransform"] == "translate3d(120px, 80px, 0)"
+
+
+@pytest.mark.asyncio
+async def test_browser_coordinate_actions_scroll_snapshot_points_into_view():
+    class ScrollFakePage(FakePage):
+        def __init__(self):
+            super().__init__()
+            self.scroll_position = {"x": 0, "y": 0}
+
+        async def evaluate(self, script, argument=None):
+            if "window.scrollX" in script:
+                return dict(self.scroll_position)
+            if "window.scrollTo" in script:
+                self.scroll_position = dict(argument or {})
+                return None
+            return await super().evaluate(script, argument)
+
+    page = ScrollFakePage()
+    controller = BrowserInputController(page)
+
+    adjusted = await controller.scroll_points_into_view([(120, 763), (180, 823)])
+    assert adjusted == [(120, 539), (180, 599)]
+    assert page.scroll_position == {"x": 0, "y": 224}
+
+    page.scroll_position = {"x": 0, "y": 200}
+    adjusted = await controller.scroll_points_into_view([(120, -20)])
+    assert adjusted == [(120, 180)]
+    assert page.scroll_position == {"x": 0, "y": 0}
+
+
+@pytest.mark.asyncio
+async def test_extension_click_reports_failure_when_unverified_and_page_unavailable(monkeypatch):
+    import services.agent.tools.browser_control_tool as browser_control_module
+
+    tool = BrowserControlTool()
+    monkeypatch.setenv("HELIX_BROWSER_CONTROL_MODE", "extension")
+    monkeypatch.setenv("HELIX_BROWSER_EXTENSION_TOKEN", "a" * 64)
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_id", "77")
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_url", "https://example.org")
+    monkeypatch.setattr(browser_control_module, "_extension_snapshot_failure", None)
+
+    monkeypatch.setattr(tool, "_extension_request", lambda method, path, payload=None: {"connected": True})
+
+    async def fake_command(command):
+        if command["action"] == "click":
+            return {
+                "clicked": True,
+                "verified": False,
+                "warning": "The page action completed, but its result could not be verified: no content script.",
+            }
+        if command["action"] == "snapshot":
+            raise RuntimeError("snapshot unavailable")
+        if command["action"] == "screenshot":
+            return {"data_url": "data:image/jpeg;base64,/9j/4AAQ"}
+        return {}
+
+    monkeypatch.setattr(tool, "_extension_command", fake_command)
+
+    result = await tool.execute({"action": "click", "selector": "[data-helix-control=\"c1\"]"})
+    assert result.success is False
+    assert result.output["verified"] is False
+    assert result.output["page_status"] == "unavailable"
+    assert "could not be verified" in result.error
+
+
+@pytest.mark.asyncio
+async def test_extension_type_preserves_verified_false_and_warning(monkeypatch):
+    import services.agent.tools.browser_control_tool as browser_control_module
+
+    tool = BrowserControlTool()
+    monkeypatch.setenv("HELIX_BROWSER_CONTROL_MODE", "extension")
+    monkeypatch.setenv("HELIX_BROWSER_EXTENSION_TOKEN", "a" * 64)
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_id", "77")
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_url", "https://example.org")
+    monkeypatch.setattr(browser_control_module, "_extension_snapshot_failure", None)
+
+    monkeypatch.setattr(tool, "_extension_request", lambda method, path, payload=None: {"connected": True})
+
+    async def fake_command(command):
+        if command["action"] == "type":
+            return {
+                "typed": True,
+                "verified": False,
+                "warning": "The page action completed, but its result could not be verified: timeout.",
+            }
+        if command["action"] == "snapshot":
+            return {
+                "title": "Example",
+                "url": "https://example.org",
+                "text": "Example",
+                "links": [],
+                "forms": [],
+                "controls": [],
+            }
+        if command["action"] == "screenshot":
+            return {"data_url": "data:image/jpeg;base64,/9j/4AAQ"}
+        return {}
+
+    monkeypatch.setattr(tool, "_extension_command", fake_command)
+
+    result = await tool.execute({
+        "action": "type",
+        "selector": "[data-helix-control=\"c1\"]",
+        "text": "hello",
+    })
+    assert result.success is True
+    assert result.output["verified"] is False
+    assert "timeout" in result.output["action_warning"]
+
+
+@pytest.mark.asyncio
+async def test_extension_click_adopts_new_tab_when_returned_by_extension(monkeypatch):
+    import services.agent.tools.browser_control_tool as browser_control_module
+
+    tool = BrowserControlTool()
+    monkeypatch.setenv("HELIX_BROWSER_CONTROL_MODE", "extension")
+    monkeypatch.setenv("HELIX_BROWSER_EXTENSION_TOKEN", "a" * 64)
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_id", "77")
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_url", "https://www.google.com/search?q=helix")
+    monkeypatch.setattr(browser_control_module, "_extension_snapshot_failure", None)
+
+    monkeypatch.setattr(tool, "_extension_request", lambda method, path, payload=None: {"connected": True})
+
+    seen_commands = []
+
+    async def fake_command(command):
+        seen_commands.append(command)
+        if command["action"] == "click":
+            return {
+                "clicked": True,
+                "verified": True,
+                "new_session_id": "99",
+                "new_session_url": "https://openwebinars.net/blog/arquitectura/",
+            }
+        if command["action"] == "snapshot":
+            assert command["session_id"] == "99"
+            return {
+                "title": "Arquitectura de software",
+                "url": "https://openwebinars.net/blog/arquitectura/",
+                "text": "Contenido del articulo",
+                "links": [],
+                "forms": [],
+                "controls": [],
+            }
+        if command["action"] == "screenshot":
+            assert command["session_id"] == "99"
+            return {"data_url": "data:image/jpeg;base64,/9j/4AAQ"}
+        return {}
+
+    monkeypatch.setattr(tool, "_extension_command", fake_command)
+
+    result = await tool.execute({"action": "click", "selector": "[data-helix-control=\"c12\"]"})
+    assert result.success is True
+    assert result.output["page"]["url"] == "https://openwebinars.net/blog/arquitectura/"
+    assert browser_control_module._active_extension_session_id == "99"
+    assert browser_control_module._active_extension_session_url == "https://openwebinars.net/blog/arquitectura/"
+    assert [c["action"] for c in seen_commands] == ["click", "snapshot", "screenshot"]

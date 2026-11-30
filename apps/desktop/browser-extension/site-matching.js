@@ -24,6 +24,39 @@
     }
   }
 
+  function findActiveHttpTab(tabs) {
+    return tabs.find((tab) => {
+      if (tab?.active !== true || !Number.isSafeInteger(tab.id) || tab.id < 0) return false
+      try {
+        return ['http:', 'https:'].includes(new URL(tab.url).protocol)
+      } catch {
+        return false
+      }
+    }) ?? null
+  }
+
+  function shouldRefreshAfterUrlChange(changeInfo, tab) {
+    return typeof changeInfo?.url === 'string'
+      && changeInfo.url.length > 0
+      && changeInfo.status !== 'loading'
+      && tab?.active === true
+      && tab.status === 'complete'
+  }
+
+  function shouldRefreshAfterSameDocumentNavigation(details) {
+    if (
+      details?.frameId !== 0
+      || !Number.isSafeInteger(details.tabId)
+      || details.tabId < 0
+      || typeof details.url !== 'string'
+    ) return false
+    try {
+      return ['http:', 'https:'].includes(new URL(details.url).protocol)
+    } catch {
+      return false
+    }
+  }
+
   function findMatchingTab(tabs, targetUrl, siteKey) {
     if (!isWithinSite(targetUrl, siteKey)) return null
     const targetHostname = new URL(targetUrl).hostname
@@ -40,7 +73,13 @@
       })[0] ?? null
   }
 
-  const siteMatching = Object.freeze({ findMatchingTab, hasSameOrigin })
+  const siteMatching = Object.freeze({
+    findActiveHttpTab,
+    findMatchingTab,
+    hasSameOrigin,
+    shouldRefreshAfterSameDocumentNavigation,
+    shouldRefreshAfterUrlChange,
+  })
   globalThis.helixSiteMatching = siteMatching
   if (typeof module !== 'undefined') module.exports = siteMatching
 })()

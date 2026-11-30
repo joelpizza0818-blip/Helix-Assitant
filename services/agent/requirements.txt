@@ -43,6 +43,11 @@ psutil>=5.9.0
 comtypes>=1.2.1
 uiautomation>=2.0.18
 pyvda>=0.6.0
+# Native Windows OCR used by services/agent/computer_runtime/perception.py.
+winrt-Windows.Media.Ocr>=1.0.0; sys_platform == "win32"
+winrt-Windows.Graphics.Imaging>=1.0.0; sys_platform == "win32"
+winrt-Windows.Storage.Streams>=1.0.0; sys_platform == "win32"
+winrt-Windows.Globalization>=1.0.0; sys_platform == "win32"
 
 # Browser
 playwright>=1.49.0

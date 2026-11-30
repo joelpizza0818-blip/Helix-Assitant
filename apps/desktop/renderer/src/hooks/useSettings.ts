@@ -38,6 +38,8 @@ const DEFAULT_SETTINGS: HelixSettings = {
   block_elevated_execution: true,
   browser_engine: 'chromium',
   browser_channel: 'chrome',
+  browser_target: 'main',
+  browser_cdp_endpoint: 'http://127.0.0.1:9222',
   browser_headless: false,
   search_provider: 'google',
   research_depth: 2,
@@ -72,6 +74,8 @@ const DEFAULT_SETTINGS: HelixSettings = {
   sound_effects_enabled: true,
   success_sound_preset: 'helix_chime',
   error_sound_preset: 'low_buzz',
+  tool_routing_mode: 'v2',
+  tool_routing_shadow_enabled: true,
 }
 
 interface UseSettingsReturn {

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { AgentMessage } from '../types/global'
-import { replacesStreamingMessage } from './agentMessageStream'
+import {
+  appendAgentMessageForConversation,
+  replacesStreamingMessage,
+} from './agentMessageStream'
 
 function message(patch: Partial<AgentMessage> = {}): AgentMessage {
   return {
@@ -69,5 +72,37 @@ test('no se reemplaza un mensaje del usuario', () => {
       message({ role: 'user', task_id: 't1' }),
     ),
     false,
+  )
+})
+
+test('a late message from another conversation is ignored', () => {
+  const currentMessages = [message({ content: 'current' })]
+  const result = appendAgentMessageForConversation(
+    currentMessages,
+    message({ content: 'late', conversation_id: 'previous' }),
+    'current',
+  )
+
+  assert.equal(result, currentMessages)
+})
+
+test('messages without a conversation id are ignored', () => {
+  const currentMessages = [message({ content: 'current' })]
+  const result = appendAgentMessageForConversation(
+    currentMessages,
+    message({ content: 'unscoped' }),
+    'current',
+  )
+
+  assert.equal(result, currentMessages)
+})
+
+test('a message for the active conversation is appended', () => {
+  const currentMessages = [message({ content: 'current' })]
+  const incoming = message({ content: 'next', conversation_id: 'current' })
+
+  assert.deepEqual(
+    appendAgentMessageForConversation(currentMessages, incoming, 'current'),
+    [...currentMessages, incoming],
   )
 })

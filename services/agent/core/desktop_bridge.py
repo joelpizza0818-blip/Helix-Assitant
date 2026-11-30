@@ -17,6 +17,10 @@ from urllib.parse import urlparse
 logger = logging.getLogger(__name__)
 
 try:
+    from services.agent.core.keyless_desktop_handlers import KeylessDesktopHandlers
+except ImportError:
+    from .keyless_desktop_handlers import KeylessDesktopHandlers
+try:
     from services.agent.perception.screen_vision_sampling import (
         DEFAULT_SCREEN_VISION_INTERVAL_MS,
         MIN_SCREEN_VISION_INTERVAL_MS,
@@ -93,8 +97,6 @@ DEFAULT_SETTINGS = {
     "display_index": 0,
     "screen_capture_interval_ms": 1000,
     "screen_context_enabled": False,
-    "computer_use_mode": "auto",
-    "computer_use_host_consent": False,
     "model_decides_screen_vision_enabled": False,
     "continuous_screen_vision_enabled": False,
     "continuous_screen_vision_interval_ms": DEFAULT_SCREEN_VISION_INTERVAL_MS,
@@ -109,6 +111,8 @@ DEFAULT_SETTINGS = {
     "block_elevated_execution": True,
     "browser_engine": "chromium",
     "browser_channel": "chrome",
+    "browser_target": "main",
+    "browser_cdp_endpoint": "http://127.0.0.1:9222",
     "browser_headless": False,
     "browser_control_mode": "playwright",
     "search_provider": "google",
@@ -138,6 +142,8 @@ DEFAULT_SETTINGS = {
     "execution_memory_ttl": "30_days",
     "developer_mode_enabled": False,
     "tool_verification_enabled": True,
+    "tool_routing_mode": "v2",
+    "tool_routing_shadow_enabled": True,
 }
 
 MAX_USER_TEXT_ATTACHMENT_BYTES = 8 * 1024 * 1024
@@ -241,7 +247,7 @@ def _safe_task_failure_message(error: Any, provider: Any = None) -> str | None:
     return "The subagent task failed. Retry or inspect the local agent logs."
 
 
-class DesktopRequestHandler:
+class DesktopRequestHandler(KeylessDesktopHandlers):
     def __init__(
         self,
         task_manager,
@@ -260,6 +266,7 @@ class DesktopRequestHandler:
         project_memory_store=None,
         orchestrator=None,
         workflow_store=None,
+        keyless_auth_manager=None,
     ):
         self.task_manager = task_manager
         self.provider_registry = provider_registry
@@ -277,6 +284,7 @@ class DesktopRequestHandler:
         self.project_memory_store = project_memory_store
         self.orchestrator = orchestrator
         self.workflow_store = workflow_store
+        self.keyless_auth_manager = keyless_auth_manager
         self.credentials_updated_callback = None
         self.mcp_status_provider = None
         self._desktop_streamer = None
@@ -284,7 +292,16 @@ class DesktopRequestHandler:
 
     async def dispatch(self, message: dict) -> dict:
         message_type = message.get("type")
-        payload = message.get("payload") or {}
+        payload = message.get("payload")
+        if payload is None:
+            payload = {}
+        elif not isinstance(payload, dict):
+            # Some legacy callers sent USER_TEXT as a bare string. Accept it
+            # instead of crashing deep inside the event handler.
+            if message_type == "USER_TEXT" and isinstance(payload, str):
+                payload = {"text": payload}
+            else:
+                raise ValueError(f"{message_type} payload must be a JSON object")
         request_id = message.get("request_id")
         handlers = {
             "GET_TASKS": self._get_tasks,
@@ -293,6 +310,11 @@ class DesktopRequestHandler:
             "USER_TEXT": lambda: self._submit_user_text(payload),
             "GET_SUBAGENT_PROFILES": self._get_subagent_profiles,
             "GET_SUBAGENT_STATUS": self._get_subagent_status,
+            "GET_SUBAGENT_CHAT_HISTORY": lambda: self._get_subagent_chat_history(payload),
+            "GET_SUBAGENT_GROUPS": self._get_subagent_groups,
+            "GET_SUBAGENT_GROUP_MESSAGES": lambda: self._get_subagent_group_messages(payload),
+            "CREATE_SUBAGENT_GROUP": lambda: self._create_subagent_group(payload),
+            "SEND_SUBAGENT_GROUP_MESSAGE": lambda: self._send_subagent_group_message(payload),
             "GET_SUBAGENT_ROUTING_OPTIONS": self._get_subagent_routing_options,
             "SET_SUBAGENT_ROUTE": lambda: self._set_subagent_route(payload),
             "CREATE_SUBAGENT_PROFILE": lambda: self._create_subagent_profile(payload),
@@ -315,6 +337,7 @@ class DesktopRequestHandler:
             "READ_PROJECT_FILE": lambda: self._read_project_file(payload),
             "WRITE_PROJECT_FILE": lambda: self._write_project_file(payload),
             "CREATE_PROJECT_ENTRY": lambda: self._create_project_entry(payload),
+            "INITIALIZE_PROJECT": lambda: self._initialize_project(payload),
             "IMPORT_PROJECT_FILES": lambda: self._import_project_files(payload),
             "SET_ACTIVE_PROJECT": lambda: self._set_active_project(payload),
             "GET_PROJECT_GRAPH": lambda: self._get_project_graph(payload),
@@ -354,6 +377,19 @@ class DesktopRequestHandler:
             "STOP_LLAMA_SERVER": self._stop_llama_server,
             "DOWNLOAD_LLAMA_SERVER": self._download_llama_server,
             "DOWNLOAD_GGUF_MODEL": lambda: self._download_gguf_model(payload),
+            "START_COPILOT_LOGIN": self._start_copilot_login,
+            "POLL_COPILOT_LOGIN": lambda: self._poll_copilot_login(payload),
+            "GET_KEYLESS_PROVIDER_STATUS": self._get_keyless_provider_status,
+            "DISCONNECT_KEYLESS_PROVIDER": lambda: self._disconnect_keyless_provider(payload),
+            "SAVE_CODEX_AUTH": lambda: self._save_codex_auth(payload),
+            "CONNECT_CODEX_DESKTOP": self._connect_codex_desktop,
+            "REFRESH_CODEX_DESKTOP_TOKEN": self._refresh_codex_desktop_token,
+            "START_OPENCODE_SERVER": self._start_opencode_server,
+            "STOP_OPENCODE_SERVER": self._stop_opencode_server,
+            "GET_OPENCODE_PAIRING_LINK": self._get_opencode_pairing_link,
+            "CONNECT_ANTIGRAVITY": self._connect_antigravity,
+            "SAVE_COPILOT_TOKEN": lambda: self._save_copilot_token(payload),
+            "REFRESH_KEYLESS_MODELS": lambda: self._refresh_keyless_models_handler(payload),
         }
 
         if request_id is None:
@@ -516,15 +552,19 @@ class DesktopRequestHandler:
                 raise ValueError("TASK_CANCEL requires a task_id")
             await self.task_manager.cancel(task_id)
         elif message_type == "TASK_CANCEL_ALL":
-            desktop_tool = None
+            desktop_tools = []
             if self.react_loop is not None:
                 registry = getattr(self.react_loop, "tool_registry", None)
                 getter = getattr(registry, "get_tool", None)
                 if callable(getter):
-                    desktop_tool = getter("computer.desktop_control")
-            cancel_desktop = getattr(desktop_tool, "cancel_active", None)
-            if callable(cancel_desktop):
-                cancel_desktop()
+                    for name in ("computer.runtime", "computer.desktop_control"):
+                        tool = getter(name)
+                        if tool is not None:
+                            desktop_tools.append(tool)
+            for desktop_tool in desktop_tools:
+                cancel_desktop = getattr(desktop_tool, "cancel_active", None)
+                if callable(cancel_desktop):
+                    cancel_desktop()
             for task in await self.task_manager.get_running_tasks():
                 await self.task_manager.cancel(task.id)
         elif message_type == "TASK_PAUSE":
@@ -577,6 +617,20 @@ class DesktopRequestHandler:
                     "workflow checkpoint."
                 )
 
+            # A live task paused cooperatively is already inside its execution
+            # loop. Wake that loop instead of dispatching a second execution
+            # with the same task id (which made the UI appear unable to resume).
+            live_handle = getattr(self.task_manager, "_task_handles", {}).get(task_id)
+            if (
+                task is not None
+                and not resume_from_checkpoint
+                and live_handle is not None
+                and not live_handle.done()
+            ):
+                if not await self.task_manager.resume(task_id):
+                    raise RuntimeError("The paused task could not be resumed safely.")
+                return
+
             async def resume_task() -> None:
                 try:
                     if resume_from_checkpoint:
@@ -615,7 +669,12 @@ class DesktopRequestHandler:
             register = getattr(self.task_manager, "register_task_handle", None)
             if callable(register):
                 await register(task_id, execution)
-        elif message_type in {"CONFIRMATION_GRANTED", "CONFIRMATION_REJECTED", "CAPABILITY_RESOLVED"}:
+        elif message_type in {
+            "CONFIRMATION_GRANTED",
+            "CONFIRMATION_REJECTED",
+            "CAPABILITY_RESOLVED",
+            "USER_QUESTION_ANSWER",
+        }:
             await self.task_manager.event_bus.publish(message_type, payload)
         elif message_type == "DESKTOP_STREAM_START":
             source_device_id = payload.get("source_device_id")
@@ -764,6 +823,12 @@ class DesktopRequestHandler:
             ):
                 forms.append({"label": label, "type": field_type})
 
+        try:
+            from services.agent.tools.browser_control_tool import update_active_extension_session_url
+        except ImportError:
+            from ..tools.browser_control_tool import update_active_extension_session_url
+        update_active_extension_session_url(url)
+
         update_current_page({
             "title": title,
             "url": url,
@@ -813,14 +878,36 @@ class DesktopRequestHandler:
                 ],
                 "models_available": models_available,
             })
+
+        # Keyless providers (GitHub Copilot, OpenCode, Claude Code, Codex)
+        keyless_provider_ids = ["copilot", "opencode", "claude_code", "openai_codex", "antigravity"]
+        for provider_id in keyless_provider_ids:
+            provider = self.provider_registry.get_registered_provider(provider_id)
+            if not provider:
+                continue
+            configured = self.provider_registry.is_provider_available(provider_id)
+            result.append({
+                "id": provider_id,
+                "name": provider.provider_name,
+                "configured": configured,
+                "keys": [],
+                "no_key_required": getattr(provider, "no_key_required", False),
+                "models_available": len(self.capability_registry.get_models_for_provider(provider_id)),
+            })
         return result
 
     async def _get_models(self, requirements: dict) -> list[dict]:
-        """Return models that have configured credentials or run locally."""
+        """Return models that have configured credentials, keyless sessions, or run locally."""
         configured = set(self.key_manager.get_configured_providers())
         always_available = {"ollama", "llama_server"}
         if "openrouter" in configured:
             always_available.add("free")
+
+        # Include keyless providers if available
+        for keyless_id in ["copilot", "opencode", "claude_code", "openai_codex", "antigravity"]:
+            if self.provider_registry.is_provider_available(keyless_id):
+                always_available.add(keyless_id)
+
         all_provider_filter = list(configured | always_available)
         required = {
             name: True
@@ -956,6 +1043,7 @@ class DesktopRequestHandler:
         safe_fields = (
             "agent_id", "parent_id", "profile_id", "name", "color", "role",
             "status", "created_at", "started_at", "completed_at",
+            "cancellation_reason", "retryable", "retry_count", "retry_of",
         )
         task_progress = (
             await self.task_manager.get_task_progress(
@@ -967,6 +1055,10 @@ class DesktopRequestHandler:
         result = []
         for record in records:
             status = {key: record[key] for key in safe_fields if key in record}
+            if record.get("status") == "cancelled" and record.get("cancellation_reason"):
+                status["cancellation_reason"] = _safe_task_failure_message(
+                    record["cancellation_reason"]
+                )
             if record.get("status") == "failed":
                 status["error"] = _safe_task_failure_message(
                     record.get("error"),
@@ -982,11 +1074,88 @@ class DesktopRequestHandler:
             result.append(status)
         return result
 
+    async def _get_subagent_chat_history(self, payload: dict) -> list[dict]:
+        if self.agent_manager is None:
+            raise RuntimeError("Subagent management is unavailable.")
+        profile_id = payload.get("profile_id")
+        if not isinstance(profile_id, str):
+            raise ValueError("Subagent profile id is required.")
+        return self.agent_manager.get_profile_chat_history(profile_id)
+
+    async def _get_subagent_groups(self) -> list[dict]:
+        if self.agent_manager is None:
+            raise RuntimeError("Subagent management is unavailable.")
+        return await self.agent_manager.list_groups()
+
+    async def _get_subagent_group_messages(self, payload: dict) -> list[dict]:
+        if self.agent_manager is None:
+            raise RuntimeError("Subagent management is unavailable.")
+        group_id = payload.get("group_id")
+        if not isinstance(group_id, str):
+            raise ValueError("Agent group id is required.")
+        return await self.agent_manager.get_group_messages(group_id)
+
+    async def _create_subagent_group(self, payload: dict) -> dict:
+        if self.agent_manager is None:
+            raise RuntimeError("Subagent management is unavailable.")
+        name = payload.get("name")
+        participants = payload.get("participants", [])
+        if not isinstance(name, str) or not isinstance(participants, list):
+            raise ValueError("A group name and participant list are required.")
+        return await self.agent_manager.create_group(name, "helix", participants)
+
+    async def _send_subagent_group_message(self, payload: dict) -> dict:
+        if self.agent_manager is None:
+            raise RuntimeError("Subagent management is unavailable.")
+        group_id = payload.get("group_id")
+        message = payload.get("message", "")
+        attachments = payload.get("attachments", [])
+        if not isinstance(group_id, str) or not isinstance(message, str):
+            raise ValueError("A group id and message are required.")
+        if not isinstance(attachments, list) or len(attachments) > 10:
+            raise ValueError("Group attachments must be a list of at most 10 images.")
+        total_bytes = 0
+        safe_attachments = []
+        for attachment in attachments:
+            if not isinstance(attachment, dict):
+                raise ValueError("Group attachment must be an object.")
+            name = attachment.get("name")
+            mime_type = attachment.get("mime_type")
+            data = attachment.get("data_base64")
+            if (
+                not isinstance(name, str)
+                or not name
+                or len(name) > 255
+                or mime_type not in {"image/jpeg", "image/png", "image/webp", "image/gif"}
+                or not isinstance(data, str)
+            ):
+                raise ValueError("Group attachments must be supported images.")
+            try:
+                raw = base64.b64decode(data, validate=True)
+            except (ValueError, TypeError):
+                raise ValueError("Group attachment is not valid base64.") from None
+            total_bytes += len(raw)
+            if total_bytes > 8 * 1024 * 1024:
+                raise ValueError("Group attachments exceed the 8 MB limit.")
+            safe_attachments.append({
+                "name": name,
+                "mime_type": mime_type,
+                "size": len(raw),
+                "data_base64": data,
+            })
+        return await self.agent_manager.post_group_message(
+            group_id,
+            "helix",
+            message,
+            mentions=payload.get("mentions", []),
+            attachments=safe_attachments,
+        )
+
     async def _get_subagent_routing_options(self) -> dict:
         providers = []
         models = []
         configured = set(self.key_manager.get_configured_providers())
-        no_key_providers = {"ollama", "llama_server"}
+        no_key_providers = {"ollama", "llama_server", "copilot", "opencode", "claude_code", "openai_codex", "antigravity"}
         all_providers = sorted(configured | no_key_providers | {"free"})
         for provider_id in all_providers:
             provider_obj = self.provider_registry.get_registered_provider(provider_id)
@@ -1107,7 +1276,41 @@ class DesktopRequestHandler:
         message = payload.get("message")
         if not isinstance(profile_id, str) or not isinstance(message, str):
             raise ValueError("A subagent profile and message are required.")
-        return await self.agent_manager.chat_with_agent(profile_id, message)
+        attachments = payload.get("attachments", [])
+        if not isinstance(attachments, list) or len(attachments) > 10:
+            raise ValueError("Subagent attachments must be a list of at most 10 images.")
+        safe_attachments = []
+        total_bytes = 0
+        for attachment in attachments:
+            if not isinstance(attachment, dict):
+                raise ValueError("Subagent attachment must be an object.")
+            name = attachment.get("name")
+            mime_type = attachment.get("mime_type")
+            data = attachment.get("data_base64")
+            if (
+                not isinstance(name, str)
+                or not name
+                or len(name) > 255
+                or mime_type not in {"image/jpeg", "image/png", "image/webp", "image/gif"}
+                or not isinstance(data, str)
+            ):
+                raise ValueError("Subagent attachments must be supported images.")
+            try:
+                raw = base64.b64decode(data, validate=True)
+            except (ValueError, TypeError):
+                raise ValueError("Subagent attachment is not valid base64.") from None
+            total_bytes += len(raw)
+            if total_bytes > 8 * 1024 * 1024:
+                raise ValueError("Subagent attachments exceed the 8 MB limit.")
+            safe_attachments.append({
+                "name": name,
+                "mime_type": mime_type,
+                "size": len(raw),
+                "data_base64": data,
+            })
+        return await self.agent_manager.chat_with_agent(
+            profile_id, message, attachments=safe_attachments
+        )
 
     async def _get_subagent_memories(self, payload: dict) -> list[dict]:
         if self.agent_manager is None:
@@ -1180,6 +1383,10 @@ class DesktopRequestHandler:
             if not isinstance(saved, dict):
                 raise ValueError("Saved settings must be a JSON object")
             settings.update(saved)
+            if not saved.get("_browser_target_migrated"):
+                if saved.get("browser_target") == "isolated":
+                    settings["browser_target"] = "main"
+                settings["_browser_target_migrated"] = True
             if saved.get("voice_live_silence_ms") == 650:
                 settings["voice_live_silence_ms"] = 1000
             interval = settings.get("continuous_screen_vision_interval_ms")
@@ -1211,6 +1418,7 @@ class DesktopRequestHandler:
                 settings["permission_mode"] = stored_mode
         settings["browser_headless"] = False
         self._apply_runtime_settings(settings)
+        settings.pop("_browser_target_migrated", None)
         settings["subagents_available"] = True
         return settings
 
@@ -1292,9 +1500,19 @@ class DesktopRequestHandler:
             )
             self.model_router.default_provider = settings.get("preferred_provider")
             self.model_router.default_model = settings.get("default_model")
+            # Keyless/session providers must not fall back to other providers
+            # when the user has explicitly chosen one from the floating UI.
+            _KEYLESS_PROVIDERS = {"copilot", "openai_codex", "opencode", "claude_code", "llama_server", "ollama", "antigravity"}
+            self.model_router.strict_default_provider = (
+                self.model_router.default_provider in _KEYLESS_PROVIDERS
+            )
         self._configure_custom_endpoints(settings)
         self._configure_custom_models(settings)
-        os.environ["HELIX_BROWSER_CONTROL_MODE"] = "playwright"
+        # Keep the legacy environment hint aligned with the authoritative
+        # browser_target setting for older tools and integrations.
+        os.environ["HELIX_BROWSER_CONTROL_MODE"] = (
+            "extension" if settings.get("browser_target") == "main" else "playwright"
+        )
         if self.memory_manager is not None:
             self.memory_manager.configure(settings)
         if self.react_loop is not None:
@@ -1314,6 +1532,20 @@ class DesktopRequestHandler:
             self.react_loop.model_decides_screen_vision_enabled = settings.get(
                 "model_decides_screen_vision_enabled", False
             )
+            # A mode change invalidates remembered approvals: a grant made
+            # in ALLOW_ALL must not survive a switch to SMART_APPROVAL.
+            previous_mode = getattr(self.react_loop, "permissions_mode", None)
+            if previous_mode != mode:
+                store = getattr(self.react_loop, "approval_store", None)
+                if store is not None:
+                    store.clear_all()
+                # Una aprobación de Computer Use concedida con otra política no
+                # debe sobrevivir al cambio de permisos.
+                revoke = getattr(
+                    self.react_loop, "clear_desktop_control_approvals", None
+                )
+                if callable(revoke):
+                    revoke()
             self.react_loop.auto_approve_up_to = ceiling
             self.react_loop.permissions_mode = mode
             self.react_loop.tool_verification_enabled = bool(
@@ -1561,6 +1793,15 @@ class DesktopRequestHandler:
             relative_path,
             entry_type,
         )
+
+    async def _initialize_project(self, payload: dict) -> dict:
+        if self.project_memory_store is None:
+            raise RuntimeError("Project memory is unavailable.")
+        project_id = payload.get("project_id")
+        template = payload.get("template")
+        if not isinstance(project_id, str) or not isinstance(template, str):
+            raise ValueError("A project id and template are required.")
+        return self.project_memory_store.initialize_project(project_id, template.strip().lower())
 
     async def _import_project_files(self, payload: dict) -> dict:
         if self.project_memory_store is None:
@@ -1942,6 +2183,7 @@ class DesktopRequestHandler:
             "sandbox_mode": settings.get("sandbox_mode", "restricted"),
             "browser_engine": settings.get("browser_engine", "chromium"),
             "browser_channel": settings.get("browser_channel", "chrome"),
+            "browser_target": settings.get("browser_target", "main"),
             "browser_headless": False,
             "voice_enabled": bool(settings.get("voice_enabled", True)),
             "voice_response_enabled": bool(settings.get("voice_response_enabled", True)),
@@ -2042,6 +2284,13 @@ class DesktopRequestHandler:
             "msedge",
         }:
             raise ValueError("browser_channel must be bundled, chrome, or msedge")
+        if "browser_target" in settings and settings["browser_target"] not in {"isolated", "main"}:
+            raise ValueError("browser_target must be isolated or main")
+        if "browser_cdp_endpoint" in settings:
+            endpoint = settings["browser_cdp_endpoint"]
+            parsed = urlparse(endpoint) if isinstance(endpoint, str) else None
+            if not parsed or parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"} or not parsed.port:
+                raise ValueError("browser_cdp_endpoint must be a local HTTP endpoint with a port")
         if "execution_memory_ttl" in settings and (
             not isinstance(settings["execution_memory_ttl"], str)
             or settings["execution_memory_ttl"] not in {
@@ -2056,23 +2305,6 @@ class DesktopRequestHandler:
         if "subagents_enabled" in settings:
             if not isinstance(settings["subagents_enabled"], bool):
                 raise ValueError("subagents_enabled must be a boolean")
-        if "computer_use_mode" in settings and settings["computer_use_mode"] not in {
-            "auto",
-            "isolated",
-            "host",
-        }:
-            raise ValueError("computer_use_mode must be auto, isolated, or host")
-        if "computer_use_host_consent" in settings and not isinstance(
-            settings["computer_use_host_consent"], bool
-        ):
-            raise ValueError("computer_use_host_consent must be a boolean")
-        if settings.get("computer_use_mode") == "host" and (
-            settings.get("computer_use_host_consent") is not True
-            and self.get_settings().get("computer_use_host_consent") is not True
-        ):
-            raise ValueError(
-                "Direct host desktop control requires explicit user consent"
-            )
         if "mcp_servers" in settings:
             servers = settings["mcp_servers"]
             if not isinstance(servers, list):
@@ -2125,6 +2357,13 @@ class DesktopRequestHandler:
         incoming.pop("subagents_available", None)
         incoming["browser_control_mode"] = "playwright"
         incoming["browser_headless"] = False
+        # browser_target is the authoritative routing setting. Keep it explicit
+        # in the persisted payload so an older renderer cannot silently fall
+        # back to the isolated Playwright profile after the user selected main.
+        if "browser_target" not in incoming:
+            incoming["browser_target"] = self.get_settings().get(
+                "browser_target", DEFAULT_SETTINGS["browser_target"]
+            )
         for endpoint in incoming.get("custom_endpoints", []):
             if not isinstance(endpoint, dict):
                 continue
@@ -2144,8 +2383,10 @@ class DesktopRequestHandler:
         with temporary_path.open("w", encoding="utf-8") as settings_file:
             persisted_settings = dict(merged)
             persisted_settings.pop("subagents_available", None)
+            persisted_settings["_browser_target_migrated"] = True
             json.dump(persisted_settings, settings_file, indent=2)
         temporary_path.replace(self.settings_path)
+        merged.pop("_browser_target_migrated", None)
         
         await self.task_manager.event_bus.publish("SETTINGS_UPDATED", merged)
         

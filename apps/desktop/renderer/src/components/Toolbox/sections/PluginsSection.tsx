@@ -26,7 +26,7 @@ const BUILT_IN_PLUGINS = [
     url: 'https://chatgpt.com/',
     description: 'Usa una pestaña abierta de ChatGPT si existe; si no, la abre en HELIX.',
     color: '#10A37F',
-    mark: 'AI',
+    mark: 'GPT',
   },
   {
     id: 'word',

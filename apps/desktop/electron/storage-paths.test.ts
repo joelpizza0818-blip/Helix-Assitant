@@ -18,7 +18,6 @@ test('places generated data under helix-storage on the desktop', () => {
   assert.equal(paths.models, path.join(paths.root, 'models'))
   assert.equal(paths.binaries, path.join(paths.root, 'bin'))
   assert.equal(paths.agent, path.join(paths.root, 'agent'))
-  assert.equal(paths.computerHome, path.join(paths.root, 'computer-home'))
 })
 
 test('respects an explicitly configured storage root', () => {

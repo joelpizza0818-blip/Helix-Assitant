@@ -68,6 +68,7 @@ Get-ChildItem -LiteralPath (Join-Path $dataSource "tests") -Filter "*.py" -File 
     --add-data $dataMapping `
     @testModuleExclusions `
     --collect-submodules services.agent `
+    --collect-submodules services.agent.computer_runtime `
     --collect-submodules core `
     --collect-submodules ai `
     --collect-submodules browser `
@@ -90,6 +91,11 @@ Get-ChildItem -LiteralPath (Join-Path $dataSource "tests") -Filter "*.py" -File 
     --collect-all faster_whisper `
     --collect-all onnxruntime `
     --collect-all playwright `
+    --collect-all winrt `
+    --hidden-import winrt.windows.media.ocr `
+    --hidden-import winrt.windows.graphics.imaging `
+    --hidden-import winrt.windows.storage.streams `
+    --hidden-import winrt.windows.globalization `
     --hidden-import webrtcvad `
     --hidden-import sounddevice `
     --hidden-import soundfile `

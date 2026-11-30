@@ -105,3 +105,20 @@ def test_schema_normalization_does_not_expose_empty_capabilities():
     registry.register_tool(FakeTool("plain", "A plain tool.", required_capability=""))
 
     assert "x-helix-required-capability" not in registry.get_tool_schemas()[0]
+
+
+def test_schema_normalization_falls_back_when_name_or_description_is_none():
+    """Never publish a nameless schema that would break routing KPIs."""
+    registry = ToolRegistry()
+    registry.register_tool(
+        FakeTool(
+            "safe_tool",
+            "A safe fallback description.",
+            schema={"name": None, "description": None, "parameters": {"type": "object"}},
+        )
+    )
+
+    schema = registry.get_tool_schemas()[0]
+
+    assert schema["name"] == "safe_tool"
+    assert schema["description"] == "A safe fallback description."

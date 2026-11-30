@@ -28,6 +28,7 @@ from ...tree import ElementRecord, RawNode
 from ..base import ExecutionResult, PlatformBackend
 from .accessibility import WindowsAccessibility
 from .input import (
+    SendInputAccessDenied,
     click as native_click,
     cursor_position,
     drag as native_drag,
@@ -265,36 +266,54 @@ class WindowsBackend(PlatformBackend):
             raise ActionFailed("La acción de teclado necesita una ventana objetivo.")
         hwnd = parse_window_id(window_id)
         focus_changed = _focus_window(hwnd)
+        control = None
         if record is not None:
             try:
                 control = self.accessibility.resolve(hwnd, record)
                 self.accessibility.focus(control)
             except Exception:
-                pass
-        if request.kind is ActionKind.TYPE_TEXT:
+                control = None
+        data: dict[str, Any] = {"physical_keyboard": True}
+        mechanism_used = Mechanism.KEYBOARD
+        if request.kind is ActionKind.TYPE_TEXT or (
+            request.kind in _SEMANTIC_VALUE_ACTIONS and request.text
+        ):
             if not request.text:
                 raise ActionFailed("La acción de escritura no incluye texto.")
-            native_type_text(request.text, cancelled=cancelled)
-            message = "Texto escrito con SendInput Unicode."
+            try:
+                native_type_text(request.text, hwnd=hwnd, cancelled=cancelled)
+                message = "Texto escrito con SendInput Unicode."
+            except SendInputAccessDenied:
+                if control is None or record is None:
+                    raise
+                pattern = self.accessibility.perform(
+                    control,
+                    ActionRequest(
+                        kind=ActionKind.SET_VALUE,
+                        window_id=window_id,
+                        element_id=record.element_id,
+                        text=request.text,
+                    ),
+                )
+                mechanism_used = Mechanism.ACCESSIBILITY
+                data = {"physical_keyboard": False, "pattern": pattern, "fallback_from": "sendinput_uipi"}
+                message = f"Texto escrito con el patrón {pattern} (respaldo UIPI)."
         elif request.kind is ActionKind.PRESS_KEY:
             if not request.key:
                 raise ActionFailed("La acción de tecla no incluye una tecla.")
-            native_press_key(request.key, cancelled=cancelled)
+            native_press_key(request.key, hwnd=hwnd, cancelled=cancelled)
             message = f"Tecla {request.key} enviada con SendInput."
-        elif request.kind in _SEMANTIC_VALUE_ACTIONS and request.text:
-            native_type_text(request.text, cancelled=cancelled)
-            message = "Texto escrito con SendInput Unicode."
         else:
             raise PatternUnavailable(
                 f"El teclado no puede ejecutar {request.kind.value}."
             )
         self.store.invalidate_window(window_id)
         return ExecutionResult(
-            mechanism=Mechanism.KEYBOARD,
+            mechanism=mechanism_used,
             performed=True,
             message=message,
             focus_changed=focus_changed,
-            data={"physical_keyboard": True},
+            data=data,
         )
 
     # --- Ratón ---------------------------------------------------------
@@ -448,6 +467,8 @@ def _focus_window(hwnd: int) -> bool:
         try:
             win32gui.SetForegroundWindow(hwnd)
         except Exception:
+            pass
+        if int(win32gui.GetForegroundWindow()) != int(hwnd):
             # Windows puede bloquear el cambio de primer plano; se adjunta la
             # entrada del hilo actual para completar el intento.
             current = win32api_thread_id()
@@ -458,6 +479,10 @@ def _focus_window(hwnd: int) -> bool:
                 user32 = ctypes.windll.user32  # type: ignore[attr-defined]
                 user32.AttachThreadInput(current, target, True)
                 try:
+                    try:
+                        win32gui.BringWindowToTop(hwnd)
+                    except Exception:
+                        pass
                     win32gui.SetForegroundWindow(hwnd)
                 finally:
                     user32.AttachThreadInput(current, target, False)

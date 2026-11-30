@@ -421,23 +421,43 @@ export class BrowserExtensionBridge {
       return
     }
 
+    let body: unknown
     try {
-      const body = await this.readJson(request, MAX_BODY_BYTES)
-      if (request.url === '/control') {
-        if (!isLocalAgentRequest(origin)) {
-          sendJson(response, 403, { error: 'Only the local HELIX agent can submit control commands.' })
-          return
-        }
-        const control = body as BrowserControlRequest
-        if (!this.validControlRequest(control)) {
-          sendJson(response, 400, { error: 'Invalid browser control request.' })
-          return
-        }
-        const result = await this.enqueueControl(control)
-        sendJson(response, 200, { ok: true, result })
+      body = await this.readJson(request, MAX_BODY_BYTES)
+    } catch {
+      if (!response.headersSent && !response.destroyed) {
+        sendJson(response, 400, { error: 'Invalid browser request body.' })
+      }
+      return
+    }
+
+    if (request.url === '/control') {
+      if (!isLocalAgentRequest(origin)) {
+        sendJson(response, 403, { error: 'Only the local HELIX agent can submit control commands.' })
         return
       }
+      const control = body as BrowserControlRequest
+      if (!this.validControlRequest(control)) {
+        sendJson(response, 400, { error: 'Invalid browser control request.' })
+        return
+      }
+      try {
+        const result = await this.enqueueControl(control)
+        sendJson(response, 200, { ok: true, result })
+      } catch (error) {
+        // Forward the real command failure instead of masking it behind the
+        // generic page message: the agent needs it to decide what to do next.
+        if (response.headersSent || response.destroyed) return
+        sendJson(response, 502, {
+          error: error instanceof Error && error.message
+            ? error.message
+            : 'Browser command failed.',
+        })
+      }
+      return
+    }
 
+    try {
       const snapshot: unknown = body
       if (!validPageSnapshot(snapshot)) {
         sendJson(response, 400, { error: 'Invalid browser page snapshot.' })
@@ -476,7 +496,7 @@ export class BrowserExtensionBridge {
     if (!value || typeof value !== 'object') return false
     const request = value as Record<string, unknown>
     const actions = [
-      'open_session', 'navigate', 'click', 'click_at', 'double_click_at', 'drag',
+      'open_session', 'adopt_active_tab', 'create_own_tab', 'navigate', 'click', 'click_at', 'double_click_at', 'drag',
       'move_mouse', 'type', 'scroll', 'scroll_at', 'press_key', 'go_back',
       'refresh', 'snapshot', 'screenshot', 'close',
     ]

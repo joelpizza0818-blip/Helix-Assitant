@@ -8,6 +8,7 @@
 declare const window: {
   helix?: {
     sendMessage?: (type: string, payload?: unknown) => Promise<unknown>
+    requestAgent?: (type: string, payload?: unknown) => Promise<unknown>
     getModelCatalog?: () => Promise<ModelCatalog>
     ensureOllama?: () => Promise<void>
   }
@@ -234,7 +235,7 @@ const STATIC_CATALOG: ModelCatalog = {
 
 async function sendIpc<T>(type: string, payload?: unknown): Promise<T | null> {
   try {
-    const send = window.helix?.sendMessage
+    const send = window.helix?.requestAgent
     if (!send) return null
     const result = await send(type, payload)
     return result as T

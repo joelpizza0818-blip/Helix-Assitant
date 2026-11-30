@@ -26,26 +26,12 @@ test('does not expose raw exception text or code symbols', () => {
   assert.doesNotMatch(message, /internal_module|private\.py|run failed/)
 })
 
-test('turns Docker desktop failures into clear, safe guidance', () => {
+test('computer-use failures return the caller fallback instead of raw backend text', () => {
   assert.equal(
     getUserFacingError(
-      new Error('Docker Desktop’s Linux container engine is not running.'),
-      'Fallback',
+      new Error('desktop_backend docker_guest is not available'),
+      'No se pudo completar la acción en el escritorio.',
     ),
-    'Inicia Docker Desktop y espera a que el motor de contenedores Linux esté listo; después, vuelve a intentarlo.',
-  )
-  assert.match(
-    getUserFacingError(
-      new Error('Docker CLI is not installed.'),
-      'Fallback',
-    ),
-    /Instala Docker Desktop/,
-  )
-  assert.match(
-    getUserFacingError(
-      new Error('A container named helix-computer-desktop already exists and was not changed.'),
-      'Fallback',
-    ),
-    /no se modificó/,
+    'No se pudo completar la acción en el escritorio.',
   )
 })

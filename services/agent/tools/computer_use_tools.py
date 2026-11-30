@@ -34,7 +34,6 @@ try:
         ActionRequest,
         Expectation,
     )
-    from services.agent.computer_use.runtime import get_engine
     from services.agent.tools.base_tool import BaseTool, ToolResult
     from services.agent.tools.permission_utils import (
         has_consequential_action_text,
@@ -61,12 +60,13 @@ except ImportError:  # pragma: no cover - ejecución como paquete plano
         ActionRequest,
         Expectation,
     )
-    from computer_use.runtime import get_engine  # type: ignore
     from tools.base_tool import BaseTool, ToolResult  # type: ignore
     from tools.permission_utils import (  # type: ignore
         has_consequential_action_text,
         has_sensitive_input_target_text,
     )
+
+from services.agent.computer_use.runtime import get_engine
 
 logger = logging.getLogger(__name__)
 

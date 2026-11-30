@@ -42,13 +42,13 @@ test('does not highlight skill-name prefixes or embedded mentions', () => {
 test('highlights only exact saved workflow mentions', () => {
   assert.deepEqual(
     splitWorkflowMentions(
-      'Run %summarize, not %unknown or email%summarize.',
+      'Run /summarize, not /unknown or email/summarize.',
       ['summarize'],
     ),
     [
       { value: 'Run ', isWorkflowMention: false },
-      { value: '%summarize', isWorkflowMention: true },
-      { value: ', not %unknown or email%summarize.', isWorkflowMention: false },
+      { value: '/summarize', isWorkflowMention: true },
+      { value: ', not /unknown or email/summarize.', isWorkflowMention: false },
     ],
   )
 })

@@ -5,6 +5,7 @@ import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import WebSocket from 'ws'
+import { isLateAgentResponse } from './agent-message-guards'
 import type { BrowserPageSnapshot } from './browser-extension-bridge'
 import {
   getAvailableDeveloperTerminalShells,
@@ -18,15 +19,9 @@ import {
   type GestureWindowId,
 } from './gesture-window-sequence'
 import {
-  detectDesktopApps,
-  getApprovedDesktopAppPackages,
-  getDesktopAppNames,
-} from './desktop-app-catalog'
-import {
-  DockerDesktopManager,
-  type DockerDesktopProgress,
-} from './docker-desktop-manager'
-
+  getElevationStatus,
+  launchElevatedInstance,
+} from './windows-elevation'
 interface AgentMessage {
   type: string
   payload: Record<string, unknown>
@@ -69,23 +64,6 @@ interface DeveloperTerminalSession {
   process: ChildProcessWithoutNullStreams
 }
 
-export interface ComputerUseStatus {
-  mode: 'auto' | 'isolated' | 'host'
-  hostConsent: boolean
-  isolatedSupported: boolean
-  isolatedReady: boolean
-  installationComplete: boolean
-  guestRunning: boolean
-  preparing: boolean
-  progressPhase: DockerDesktopProgress['phase'] | null
-  lastError: string | null
-}
-
-export interface ComputerUseSetupResult {
-  status: 'in_progress' | 'unsupported' | 'unavailable'
-  message: string
-}
-
 function isDeveloperTerminalShell(value: unknown): value is DeveloperTerminalShell {
   return typeof value === 'string'
     && DEVELOPER_TERMINAL_SHELLS.includes(value as DeveloperTerminalShell)
@@ -97,6 +75,7 @@ export class IPCBridge {
   private toolboxWindow: BrowserWindow | null = null
   private confirmationWindow: BrowserWindow | null = null
   private agentsWindow: BrowserWindow | null = null
+  private orchestrationWindow: BrowserWindow | null = null
   private activeConfirmationId: string | null = null
   private activeConfirmation: Record<string, unknown> | null = null
   private pendingRequests: Map<string, ResponseResolver> = new Map()
@@ -118,10 +97,6 @@ export class IPCBridge {
     { deviceId: string; expiresAt: number }
   >()
   private readonly developerTerminalSessions = new Map<string, DeveloperTerminalSession>()
-  private dockerDesktopManager: DockerDesktopManager | null = null
-  private computerUseSetupPromise: Promise<void> | null = null
-  private computerUseSetupError: string | null = null
-  private computerUseProgress: DockerDesktopProgress | null = null
 
   setToolboxWindow(window: BrowserWindow | null): void {
     this.toolboxWindow = window
@@ -129,6 +104,10 @@ export class IPCBridge {
 
   setAgentsWindow(window: BrowserWindow | null): void {
     this.agentsWindow = window
+  }
+
+  setOrchestrationWindow(window: BrowserWindow | null): void {
+    this.orchestrationWindow = window
   }
 
   setMainWindow(window: BrowserWindow | null): void {
@@ -145,29 +124,6 @@ export class IPCBridge {
     this.toolboxWindow = toolboxWindow
     this.confirmationWindow = confirmationWindow
     this.agentsWindow = agentsWindow
-    const agentDirectory = app.isPackaged
-      ? path.join(process.resourcesPath, 'services', 'agent')
-      : path.resolve(app.getAppPath(), '..', '..', 'services', 'agent')
-    const computerUseImageDirectory = app.isPackaged
-      ? path.join(process.resourcesPath, 'computer-use-image')
-      : path.resolve(app.getAppPath(), 'computer-use-image')
-    this.dockerDesktopManager = new DockerDesktopManager(
-      path.join(app.getPath('userData'), 'docker-desktop-session.json'),
-      computerUseImageDirectory,
-      path.join(agentDirectory, 'desktop_control', 'guest', 'guest_agent.py'),
-      undefined,
-      (progress: DockerDesktopProgress) => {
-        this.computerUseProgress = progress
-        if (this.toolboxWindow && !this.toolboxWindow.isDestroyed()) {
-          this.toolboxWindow.webContents.send(
-            'helix:docker-desktop-progress',
-            progress,
-          )
-        }
-      },
-      process.env.HELIX_STORAGE_DIR ?? path.join(app.getPath('desktop'), 'helix-storage'),
-    )
-    this.dockerDesktopManager.startIdleMonitor()
     toolboxWindow.webContents.once('destroyed', () => {
       this._closeDeveloperTerminalsForOwner(toolboxWindow.webContents)
     })
@@ -200,6 +156,62 @@ export class IPCBridge {
       )
     })
 
+    // Renderer controls use the agent protocol directly; they must never be
+    // sent through USER_TEXT, where a model could interpret the event name as
+    // a natural-language request.
+    ipcMain.handle('helix:agent-request', async (_event, request: { type?: unknown; payload?: unknown }) => {
+      if (!request || typeof request.type !== 'string' || !request.type.trim()) {
+        throw new TypeError('Agent request type is required.')
+      }
+      return this._request({
+        type: request.type,
+        payload: request.payload && typeof request.payload === 'object'
+          ? request.payload as Record<string, unknown>
+          : {},
+        timestamp: new Date().toISOString(),
+      })
+    })
+
+    ipcMain.handle('helix:get-elevation-status', async (event) => {
+      this._assertToolboxSender(event.sender)
+      return getElevationStatus()
+    })
+
+    ipcMain.handle('helix:relaunch-elevated', async (event) => {
+      this._assertToolboxSender(event.sender)
+      const status = await getElevationStatus()
+      if (status.isElevated) {
+        return { ok: true, alreadyElevated: true }
+      }
+      if (!status.canElevate) {
+        return {
+          ok: false,
+          error: 'El relanzamiento con elevación solo está disponible en Windows.',
+        }
+      }
+
+      const parent = BrowserWindow.fromWebContents(event.sender)
+      const confirmation = await dialog.showMessageBox(parent ?? undefined as unknown as BrowserWindow, {
+        type: 'question',
+        buttons: ['Relanzar como Administrador', 'Cancelar'],
+        defaultId: 0,
+        cancelId: 1,
+        title: 'Permisos de Administrador — HELIX',
+        message: '¿Deseas relanzar HELIX Desktop con permisos elevados de Administrador?',
+        detail: 'Windows mostrará el aviso de Control de Cuentas de Usuario (UAC) para confirmar. La sesión actual se cerrará al abrirse la instancia elevada.',
+      })
+      if (confirmation.response !== 0) {
+        return { ok: false, cancelled: true }
+      }
+
+      const args = app.isPackaged ? process.argv.slice(1) : [app.getAppPath(), ...process.argv.slice(2)]
+      const launched = await launchElevatedInstance(process.execPath, args, process.cwd())
+      if (launched.ok) {
+        setTimeout(() => app.quit(), 150)
+      }
+      return launched
+    })
+
     ipcMain.handle('helix:developer-terminal-status', (event) => {
       this._assertToolboxSender(event.sender)
       const shells = getAvailableDeveloperTerminalShells()
@@ -208,81 +220,6 @@ export class IPCBridge {
         shells,
         ...(shells.length > 0 ? {} : { reason: 'No supported local shell was found on PATH.' }),
       }
-    })
-
-    ipcMain.handle('helix:get-computer-use-status', async (event) => {
-      this._assertToolboxSender(event.sender)
-      return this._getComputerUseStatus()
-    })
-
-    ipcMain.handle('helix:start-computer-use-setup', async (event) => {
-      this._assertToolboxSender(event.sender)
-      return this.ensureComputerUseSetup()
-    })
-
-    ipcMain.handle('helix:request-host-desktop-consent', async (event) => {
-      this._assertToolboxSender(event.sender)
-      const owner = BrowserWindow.fromWebContents(event.sender)
-      const options: Electron.MessageBoxOptions = {
-        type: 'warning',
-        title: 'Let HELIX work on this Windows desktop?',
-        message: 'HELIX will show its own virtual cursor on your real desktop.',
-        detail: 'HELIX can see the screen and open apps, click, type, scroll, and use shortcuts while working on tasks you ask for. It uses Windows accessibility first and keeps your physical cursor where it is. If an app blocks accessibility, HELIX may briefly use your real mouse or keyboard and then restore the pointer; that fallback is covered by this one-time permission. You can switch back to the private desktop at any time.',
-        buttons: ['Allow computer use', 'Cancel'],
-        defaultId: 1,
-        cancelId: 1,
-        noLink: true,
-      }
-      const confirmation = owner
-        ? await dialog.showMessageBox(owner, options)
-        : await dialog.showMessageBox(options)
-      return { accepted: confirmation.response === 0 }
-    })
-
-    ipcMain.handle('helix:start-docker-desktop', (event) => {
-      this._assertToolboxSender(event.sender)
-      return this._requireDockerDesktopManager().start()
-    })
-
-    ipcMain.handle('helix:stop-docker-desktop', (event) => {
-      this._assertToolboxSender(event.sender)
-      return this._requireDockerDesktopManager().stop()
-    })
-
-    ipcMain.handle('helix:detect-desktop-apps', async (event) => {
-      this._assertToolboxSender(event.sender)
-      return detectDesktopApps()
-    })
-
-    ipcMain.handle('helix:install-desktop-apps', async (event, ids: unknown) => {
-      this._assertToolboxSender(event.sender)
-      const packages = getApprovedDesktopAppPackages(ids)
-      const appNames = getDesktopAppNames(
-        Array.isArray(ids)
-          ? ids.filter((id): id is string => typeof id === 'string')
-          : [],
-      )
-      const manager = this._requireDockerDesktopManager()
-      if (!(await manager.getStatus()).ready) {
-        throw new Error('Start the Docker desktop before installing Linux apps.')
-      }
-      const owner = BrowserWindow.fromWebContents(event.sender)
-      const options: Electron.MessageBoxOptions = {
-        type: 'warning',
-        title: 'Install Linux app equivalents?',
-        message: `Install ${appNames.join(', ')} in the isolated Docker desktop?`,
-        detail: 'Only these selected Linux packages will be installed in the container. Windows apps and their data are not copied.',
-        buttons: ['Install selected apps', 'Cancel'],
-        defaultId: 1,
-        cancelId: 1,
-        noLink: true,
-      }
-      const confirmation = owner
-        ? await dialog.showMessageBox(owner, options)
-        : await dialog.showMessageBox(options)
-      if (confirmation.response !== 0) return { installed: false }
-      await manager.installApps(packages)
-      return { installed: true }
     })
 
     ipcMain.handle('helix:developer-terminal-start', async (event, incoming: unknown) => {
@@ -398,12 +335,48 @@ export class IPCBridge {
       this._sendToPython({ type: 'TASK_CANCEL_ALL', payload: {}, timestamp: new Date().toISOString() })
     })
 
+    // Computer Use Runtime (renderer/overlay -> Python)
+    ipcMain.handle('helix:computer-runtime-start', async (_event, payload: unknown) => {
+      return this._request({ type: 'COMPUTER_RUNTIME_START', payload: this._runtimePayload(payload) })
+    })
+    ipcMain.handle('helix:computer-runtime-perform', async (_event, payload: unknown) => {
+      return this._request({ type: 'COMPUTER_RUNTIME_PERFORM', payload: this._runtimePayload(payload) })
+    })
+    ipcMain.handle('helix:computer-runtime-cancel', async (_event, payload: unknown) => {
+      return this._request({ type: 'COMPUTER_RUNTIME_CANCEL', payload: this._runtimePayload(payload) })
+    })
+    ipcMain.handle('helix:computer-runtime-stop', async (_event, payload: unknown) => {
+      return this._request({ type: 'COMPUTER_RUNTIME_STOP', payload: this._runtimePayload(payload) })
+    })
+    ipcMain.handle('helix:computer-runtime-status', async () => {
+      return this._request({ type: 'COMPUTER_RUNTIME_STATUS', payload: {} })
+    })
+    ipcMain.handle('helix:computer-runtime-screenshot', async (_event, payload: unknown) => {
+      return this._request({ type: 'COMPUTER_RUNTIME_SCREENSHOT', payload: this._runtimePayload(payload) })
+    })
+    ipcMain.handle('helix:computer-runtime-ocr', async () => {
+      return this._request({ type: 'COMPUTER_RUNTIME_OCR', payload: {} })
+    })
+    ipcMain.handle('helix:computer-runtime-accessibility-tree', async (_event, payload: unknown) => {
+      return this._request({ type: 'COMPUTER_RUNTIME_ACCESSIBILITY_TREE', payload: this._runtimePayload(payload) })
+    })
+
     ipcMain.on('helix:confirm-action', (_event, requestId: string) => {
       this._sendToPython({ type: 'CONFIRMATION_GRANTED', payload: { request_id: requestId }, timestamp: new Date().toISOString() })
     })
 
     ipcMain.on('helix:reject-action', (_event, requestId: string) => {
       this._sendToPython({ type: 'CONFIRMATION_REJECTED', payload: { request_id: requestId }, timestamp: new Date().toISOString() })
+    })
+
+    ipcMain.on('helix:answer-question', (_event, answer: { requestId: string; key: string; text?: string }) => {
+      if (!answer || typeof answer.requestId !== 'string' || typeof answer.key !== 'string') return
+      const text = typeof answer.text === 'string' ? answer.text.slice(0, 4000) : ''
+      this._sendToPython({
+        type: 'USER_QUESTION_ANSWER',
+        payload: { request_id: answer.requestId, key: answer.key, text },
+        timestamp: new Date().toISOString(),
+      })
     })
 
     // Renderer -> Python (request/response via invoke)
@@ -425,6 +398,44 @@ export class IPCBridge {
     ipcMain.handle('helix:get-subagent-status', async () => {
       return this._request({ type: 'GET_SUBAGENT_STATUS', payload: {} }, 30000)
     })
+
+    ipcMain.handle('helix:get-subagent-chat-history', async (_event, profileId: string) => {
+      return this._request({
+        type: 'GET_SUBAGENT_CHAT_HISTORY',
+        payload: { profile_id: profileId },
+      })
+    })
+
+    ipcMain.handle('helix:get-subagent-groups', async () => {
+      return this._request({ type: 'GET_SUBAGENT_GROUPS', payload: {} })
+    })
+
+    ipcMain.handle('helix:get-subagent-group-messages', async (_event, groupId: string) => {
+      return this._request({
+        type: 'GET_SUBAGENT_GROUP_MESSAGES',
+        payload: { group_id: groupId },
+      })
+    })
+
+    ipcMain.handle('helix:create-subagent-group', async (
+      _event,
+      name: string,
+      participants: string[],
+    ) => this._request({
+      type: 'CREATE_SUBAGENT_GROUP',
+      payload: { name, participants },
+    }))
+
+    ipcMain.handle('helix:send-subagent-group-message', async (
+      _event,
+      groupId: string,
+      message: string,
+      attachments: Array<{ name: string; mime_type: string; data_base64: string }>,
+      mentions: string[],
+    ) => this._request({
+      type: 'SEND_SUBAGENT_GROUP_MESSAGE',
+      payload: { group_id: groupId, message, attachments, mentions },
+    }, 1200000))
 
     ipcMain.handle('helix:get-subagent-routing-options', async () => {
       return this._request({ type: 'GET_SUBAGENT_ROUTING_OPTIONS', payload: {} }, 30000)
@@ -458,10 +469,15 @@ export class IPCBridge {
       instructions: string
     }) => this._request({ type: 'UPDATE_SUBAGENT_PROFILE', payload: profile }))
 
-    ipcMain.handle('helix:chat-subagent', async (_event, profileId: string, message: string) => {
+    ipcMain.handle('helix:chat-subagent', async (
+      _event,
+      profileId: string,
+      message: string,
+      attachments: Array<{ name: string; mime_type: string; data_base64: string }> = [],
+    ) => {
       return this._request({
         type: 'CHAT_SUBAGENT',
-        payload: { profile_id: profileId, message },
+        payload: { profile_id: profileId, message, attachments },
       }, 1200000)
     })
 
@@ -620,6 +636,10 @@ export class IPCBridge {
       })
     })
 
+    ipcMain.handle('helix:initialize-project', async (_event, projectId: string, template: 'blank' | 'custom' | 'python' | 'node' | 'web') => {
+      return this._request({ type: 'INITIALIZE_PROJECT', payload: { project_id: projectId, template } })
+    })
+
     ipcMain.handle('helix:import-project-files', async (event, projectId: string, targetDirectory: string) => {
       const parent = BrowserWindow.fromWebContents(event.sender)
       const options = {
@@ -724,6 +744,69 @@ export class IPCBridge {
     ipcMain.handle('helix:validate-key', async (_event, provider: string, slot: number, key: string) => {
       // SECURITY: key goes directly to Python for validation, never stored in main process logs
       return this._request({ type: 'VALIDATE_KEY', payload: { provider, slot, key } })
+    })
+
+    ipcMain.handle('helix:start-copilot-login', async () => {
+      return this._request({ type: 'START_COPILOT_LOGIN', payload: {} }, 30000)
+    })
+
+    ipcMain.handle('helix:poll-copilot-login', async (_event, deviceCode: string) => {
+      // The agent enforces GitHub's interval server-side, so this call can wait
+      // for a full interval before answering. The authorized path also verifies
+      // the Copilot session and reads the account, which can take longer.
+      return this._request({ type: 'POLL_COPILOT_LOGIN', payload: { device_code: deviceCode } }, 90000)
+    })
+
+    ipcMain.handle('helix:get-keyless-provider-status', async () => {
+      // Probes every provider in parallel with per-provider timeouts.
+      return this._request({ type: 'GET_KEYLESS_PROVIDER_STATUS', payload: {} }, 90000)
+    })
+
+    ipcMain.handle('helix:disconnect-keyless-provider', async (_event, providerId: string, target?: string) => {
+      return this._request(
+        { type: 'DISCONNECT_KEYLESS_PROVIDER', payload: { provider_id: providerId, target } },
+        60000,
+      )
+    })
+
+    ipcMain.handle('helix:save-codex-auth', async (_event, token: string) => {
+      return this._request({ type: 'SAVE_CODEX_AUTH', payload: { token } }, 30000)
+    })
+
+    ipcMain.handle('helix:connect-codex-desktop', async () => {
+      // May refresh an expired Codex token over the network.
+      return this._request({ type: 'CONNECT_CODEX_DESKTOP', payload: {} }, 45000)
+    })
+
+    ipcMain.handle('helix:refresh-codex-desktop-token', async () => {
+      return this._request({ type: 'REFRESH_CODEX_DESKTOP_TOKEN', payload: {} }, 45000)
+    })
+
+    ipcMain.handle('helix:start-opencode-server', async () => {
+      return this._request({ type: 'START_OPENCODE_SERVER', payload: {} }, 90000)
+    })
+
+    ipcMain.handle('helix:stop-opencode-server', async () => {
+      return this._request({ type: 'STOP_OPENCODE_SERVER', payload: {} }, 75000)
+    })
+
+    ipcMain.handle('helix:get-opencode-pairing-link', async () => {
+      return this._request({ type: 'GET_OPENCODE_PAIRING_LINK', payload: {} }, 75000)
+    })
+
+    ipcMain.handle('helix:connect-antigravity', async () => {
+      return this._request({ type: 'CONNECT_ANTIGRAVITY', payload: {} }, 20000)
+    })
+
+    ipcMain.handle('helix:save-copilot-token', async (_event, token: string) => {
+      return this._request({ type: 'SAVE_COPILOT_TOKEN', payload: { token } }, 45000)
+    })
+
+    ipcMain.handle('helix:refresh-keyless-models', async (_event, providerId?: string) => {
+      return this._request(
+        { type: 'REFRESH_KEYLESS_MODELS', payload: { provider_id: providerId } },
+        30000,
+      )
     })
 
     ipcMain.handle('helix:get-skills', async () => {
@@ -1062,22 +1145,12 @@ export class IPCBridge {
   }
 
   async close(): Promise<void> {
-    const dockerDesktopManager = this.dockerDesktopManager
-    dockerDesktopManager?.dispose()
-    this.dockerDesktopManager = null
     for (const session of this.developerTerminalSessions.values()) {
       this.developerTerminalSessions.delete(session.id)
       session.process.kill()
     }
     for (const timeout of this.requestTimeouts.values()) clearTimeout(timeout)
     this.requestTimeouts.clear()
-    if (dockerDesktopManager) {
-      try {
-        await dockerDesktopManager.stop()
-      } catch (error) {
-        console.error('[ComputerUse] Could not stop the Docker desktop during shutdown:', error)
-      }
-    }
     this.requestDeadlines.clear()
     this.sentRequestIds.clear()
 
@@ -1097,127 +1170,6 @@ export class IPCBridge {
     if (sender !== this.toolboxWindow?.webContents || sender.isDestroyed()) {
       throw new Error('This operation is only available from the HELIX Toolbox.')
     }
-  }
-
-  async startComputerUseIfNeeded(settings: Record<string, unknown>): Promise<void> {
-    const mode = settings.computer_use_mode
-    const manager = this._requireDockerDesktopManager()
-    const hostConsent = settings.computer_use_host_consent === true
-    if (hostConsent && (mode === undefined || mode === 'auto' || mode === 'host')) return
-
-    const status = await manager.getStatus()
-    if (status.ready) {
-      await manager.start()
-      return
-    }
-
-    const setup = await this.ensureComputerUseSetup()
-    if (setup.status !== 'in_progress') {
-      throw new Error(setup.message)
-    }
-  }
-
-  async ensureComputerUseSetup(): Promise<ComputerUseSetupResult> {
-    if (this.computerUseSetupPromise) {
-      return {
-        status: 'in_progress',
-        message: 'The Docker desktop is still being prepared.',
-      }
-    }
-    const manager = this._requireDockerDesktopManager()
-    const current = await manager.getStatus()
-    if (!current.supported) {
-      return {
-        status: 'unsupported',
-        message: 'Docker desktop is not supported on this operating system.',
-      }
-    }
-    if (!current.engineAvailable) {
-      this.computerUseSetupError = current.lastError
-      return {
-        status: 'unavailable',
-        message: current.lastError ?? 'Start Docker Desktop and retry.',
-      }
-    }
-    if (current.resourceConflict) {
-      this.computerUseSetupError = current.lastError
-      return {
-        status: 'unavailable',
-        message: current.lastError ?? 'A container name conflict prevents setup.',
-      }
-    }
-    this.computerUseSetupError = null
-    this.computerUseProgress = null
-    const setup = this._runComputerUseSetup()
-    this.computerUseSetupPromise = setup
-    void setup.finally(() => {
-      if (this.computerUseSetupPromise === setup) {
-        this.computerUseSetupPromise = null
-      }
-    })
-    return {
-      status: 'in_progress',
-      message: 'The Debian XFCE Docker desktop is being prepared. The first setup downloads and builds its image.',
-    }
-  }
-
-  private async _runComputerUseSetup(): Promise<void> {
-    try {
-      await this._requireDockerDesktopManager().prepare()
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error)
-      this.computerUseSetupError = detail
-      console.error('[ComputerUse] Could not prepare the Docker desktop:', detail)
-    }
-  }
-
-  private async _getComputerUseStatus(): Promise<ComputerUseStatus> {
-    let settings: Record<string, unknown> = {}
-    try {
-      const loaded = await this._request({ type: 'GET_SETTINGS', payload: {} })
-      if (isRecord(loaded)) settings = loaded
-    } catch (error) {
-      console.error('[ComputerUse] Could not load settings:', error)
-    }
-    const rawMode = settings.computer_use_mode
-    const mode: ComputerUseStatus['mode'] = rawMode === 'isolated' || rawMode === 'host'
-      ? rawMode
-      : 'auto'
-    const status: ComputerUseStatus = {
-      mode,
-      hostConsent: settings.computer_use_host_consent === true,
-      isolatedSupported: false,
-      isolatedReady: false,
-      installationComplete: false,
-      guestRunning: false,
-      preparing: this.computerUseSetupPromise !== null,
-      progressPhase: this.computerUseSetupPromise
-        ? this.computerUseProgress?.phase ?? null
-        : null,
-      lastError: this.computerUseSetupError,
-    }
-    try {
-      const session = await this._requireDockerDesktopManager().getStatus()
-      status.isolatedSupported = session.supported
-      status.isolatedReady = session.ready
-      status.installationComplete = session.imageReady && session.containerExists
-      status.guestRunning = session.running
-      status.preparing = status.preparing || session.provisioning
-      status.lastError = session.ready
-        ? null
-        : this.computerUseSetupError ?? session.lastError
-    } catch (error) {
-      console.error('[ComputerUse] Could not read Docker desktop status:', error)
-      status.lastError = 'HELIX could not read Docker desktop status.'
-    }
-    return status
-  }
-
-  private _requireDockerDesktopManager(): DockerDesktopManager {
-    if (!this.dockerDesktopManager) {
-      throw new Error('The Docker desktop session manager is unavailable.')
-    }
-    return this.dockerDesktopManager
   }
 
   private _getDeveloperTerminalSession(sender: Electron.WebContents, sessionId: unknown): DeveloperTerminalSession {
@@ -1305,6 +1257,12 @@ export class IPCBridge {
               return
             }
 
+            if (isLateAgentResponse(message)) {
+              // The renderer already expired this request; Python's answer is
+              // not an event and must not reach the event handler or renderer.
+              return
+            }
+
             if (message.type === 'window_action') {
               this._handleWindowAction(message.payload)
               return
@@ -1362,6 +1320,21 @@ export class IPCBridge {
         this._scheduleReconnect()
       }
     }, RECONNECT_DELAY_MS)
+  }
+
+  private _runtimePayload(value: unknown): Record<string, unknown> {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+    const payload = { ...(value as Record<string, unknown>) }
+    delete payload.request_id
+    return payload
+  }
+
+  sendComputerRuntimeCommand(type: string, payload: Record<string, unknown> = {}): boolean {
+    return this._sendToPython({
+      type,
+      payload: this._runtimePayload(payload),
+      timestamp: new Date().toISOString(),
+    })
   }
 
   private _sendToPython(message: AgentMessage): boolean {
@@ -1471,11 +1444,16 @@ export class IPCBridge {
       'fallback_event': 'helix:fallback-event',
       'confirmation_request': 'helix:confirmation-request',
       'confirmation_resolved': 'helix:confirmation-resolved',
+      'user_question': 'helix:user-question',
+      'user_question_resolved': 'helix:user-question-resolved',
+      'subagent_direct_message': 'helix:subagent_direct_message',
       'error': 'helix:error',
       'provider_update': 'helix:provider-update',
       'model_update': 'helix:model-update',
       'hand_landmarks': 'helix:hand-landmarks',
       'desktop_frame': 'helix:desktop-frame',
+      'computer_runtime': 'helix:computer-runtime-event',
+      'tool_routing_kpi': 'helix:tool-routing-kpi',
     }
 
     const channel = typeMap[message.type] ?? `helix:${message.type}`
@@ -1501,26 +1479,25 @@ export class IPCBridge {
       }
       this.activeConfirmation = message.payload
       this.activeConfirmationId = typeof message.payload.id === 'string' ? message.payload.id : null
-      this._sendToAll(channel, message.payload)
-      this.sendActiveConfirmation()
       const floatingWindowVisible = this.mainWindow
         && !this.mainWindow.isDestroyed()
         && this.mainWindow.isVisible()
       const toolboxWindowVisible = this.toolboxWindow
         && !this.toolboxWindow.isDestroyed()
         && this.toolboxWindow.isVisible()
+      const dedicatedWindowAvailable = this.confirmationWindow
+        && !this.confirmationWindow.isDestroyed()
+      // A confirmation is shown on exactly one surface. Broadcasting it to
+      // the floating UI and the dedicated toast at the same time made the
+      // user answer the same permission twice.
       if (
-        !floatingWindowVisible
-        && this.confirmationWindow
-        && !this.confirmationWindow.isDestroyed()
+        dedicatedWindowAvailable
+        && (!floatingWindowVisible || toolboxWindowVisible)
       ) {
-        this.confirmationWindow.showInactive()
-      } else if (
-        toolboxWindowVisible
-        && this.confirmationWindow
-        && !this.confirmationWindow.isDestroyed()
-      ) {
-        this.confirmationWindow.showInactive()
+        this.sendActiveConfirmation()
+        this.confirmationWindow?.showInactive()
+      } else {
+        this._sendToAll(channel, message.payload)
       }
       return
     }
@@ -1624,6 +1601,9 @@ export class IPCBridge {
     }
     if (this.agentsWindow && !this.agentsWindow.isDestroyed()) {
       this.agentsWindow.webContents.send(channel, data)
+    }
+    if (this.orchestrationWindow && !this.orchestrationWindow.isDestroyed()) {
+      this.orchestrationWindow.webContents.send(channel, data)
     }
   }
 }

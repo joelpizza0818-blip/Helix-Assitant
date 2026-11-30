@@ -108,6 +108,38 @@ async def test_fallback_manager_excludes_parent_agent_credential(
 
 
 @pytest.mark.asyncio
+async def test_succeeded_model_request_publishes_resolved_model(
+    google_only_env, fallback_manager
+):
+    class ProviderResult:
+        model = "resolved-model-7F3A"
+        usage = None
+
+    async def provider_call(_candidate, _context):
+        return ProviderResult()
+
+    context = {
+        "_helix_task_id": "task-7F3A",
+        "messages": [ChatMessage(role="user", content="Resolve the model.")],
+    }
+    await fallback_manager.execute_with_fallback(
+        provider_call,
+        TaskRequirements(text=True, preferred_provider="google"),
+        context,
+    )
+
+    succeeded = [
+        payload
+        for name, payload in (
+            call.args for call in fallback_manager.event_bus.publish.await_args_list
+        )
+        if name == "MODEL_REQUEST" and payload.get("status") == "succeeded"
+    ]
+    assert succeeded
+    assert succeeded[-1]["resolved_model"] == "resolved-model-7F3A"
+
+
+@pytest.mark.asyncio
 async def test_fallback_manager_round_robins_unique_credentials(
     google_only_env, fallback_manager, monkeypatch
 ):

@@ -77,6 +77,7 @@ class OpenAIProvider(BaseAIProvider):
                 },
             }
             for tool in tools
+            if isinstance(tool.get("name"), str) and tool["name"].strip()
         ]
 
     async def chat(self, messages: List[ChatMessage], model: str, **kwargs) -> ChatResponse:

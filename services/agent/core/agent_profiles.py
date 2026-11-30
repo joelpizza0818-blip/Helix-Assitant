@@ -59,6 +59,7 @@ class AgentProfile:
     description: str
     capabilities: list[str]
     color: str
+    voice_id: str = ""
     instructions: str = ""
     model_route: Optional[dict] = None
     allowed_tools: list[str] = field(default_factory=list)
@@ -211,6 +212,7 @@ class AgentProfileStore:
             description=description.strip(),
             capabilities=list(dict.fromkeys(item.strip() for item in capabilities)),
             color=color.lower(),
+            voice_id=str(value.get("voice_id") or f"piper://{profile_id}"),
             instructions=instructions.strip(),
             model_route=model_route,
             allowed_tools=list(dict.fromkeys(allowed_tools)),

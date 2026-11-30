@@ -329,14 +329,13 @@ def test_desktop_action_uses_only_desktop_control_not_shell_tools():
     async def execute(params):
         assert screen_observation_is_allowed()
         call_count["n"] += 1
-        # First call is the preflight (list_windows); return desktop_backend so the
-        # react loop generates the correct Docker desktop preflight message.
+        # First call is the legacy preflight (list_windows).
         if params.get("action") == "list_windows":
             return SimpleNamespace(
                 success=True,
                 output=json.dumps({
-                    "desktop_backend": "docker_guest",
-                    "screenshot_bytes": "dmVyaWZpZWQ=",  # base64 "verified"
+                    "desktop_backend": "windows_host",
+                    "windows": [],
                 }),
                 error=None,
             )
@@ -407,18 +406,11 @@ def test_desktop_action_uses_only_desktop_control_not_shell_tools():
         for role, content in messages_seen[0]
         if role == "user"
         and isinstance(content, str)
-        and content.startswith(
-            "The isolated Docker desktop preflight completed"
-        )
+        and "escritorio real del usuario" in content
     )
-    assert "screenshot from the guest only" in preflight_message
-    assert (
-        "Windows host has not been captured or controlled" in preflight_message
-    )
-    assert (
-        "never substitute host UI Automation, host screenshots, or physical input"
-        in preflight_message
-    )
+    assert "computer.runtime" in preflight_message
+    assert "computer.desktop_control" in preflight_message
+    assert "shell commands" in preflight_message
 
 
 def test_desktop_control_preflight_failure_stops_without_calling_model():
@@ -493,7 +485,7 @@ def test_desktop_control_ignores_general_screen_setting_but_requires_explicit_re
     action_tool.execute.assert_not_awaited()
 
 
-def test_desktop_control_rejects_coordinate_fallback_before_uia_attempt():
+def test_desktop_control_allows_coordinate_actions_on_explicit_request():
     action_tool = SimpleNamespace(
         name="computer.desktop_control",
         description="Control the desktop on explicit request.",
@@ -517,9 +509,17 @@ def test_desktop_control_rejects_coordinate_fallback_before_uia_attempt():
         },
     )
 
-    action_tool.execute.assert_awaited_once_with({
+    assert action_tool.execute.await_count == 2
+    assert action_tool.execute.await_args_list[0].args[0] == {
         "action": "list_windows",
-    })
+    }
+    assert action_tool.execute.await_args_list[1].args[0] == {
+        "action": "click",
+        "window_handle": 42,
+        "x": 20,
+        "y": 30,
+        "target_description": "Notepad document",
+    }
 
 
 def test_desktop_request_offers_browser_control_for_web_pages():
@@ -1056,3 +1056,441 @@ def test_desktop_capture_and_uia_tools_do_not_access_screen_without_consent():
     result = asyncio.run(screenshot_tool.execute({"operation": "capture_screen"}))
     assert not result.success
     screenshot_tool.capture_screen.assert_not_awaited()
+
+
+def test_deferred_desktop_control_runs_browser_and_delegation_before_computer_use():
+    from services.agent.core.orchestrator_intents import (
+        _has_explicit_desktop_control_intent,
+        _requires_desktop_control_tool,
+    )
+    from services.agent.core.tool_registry import ToolRegistry
+    from services.agent.tools.base_tool import BaseTool, ToolResult
+    from services.agent.tools.request_capability_tool import RequestCapabilityTool
+
+    prompt = (
+        "utiliza el control de navegador para ver cual es el precio de vida en "
+        "piantini vs naco y luego usa el computer use para generar un informe "
+        "dado por un agente(prompt de ejemplo)"
+    )
+    assert _has_explicit_desktop_control_intent(True, prompt)
+    assert not _requires_desktop_control_tool(True, prompt)
+
+    class _MockTool(BaseTool):
+        def __init__(self, tool_name: str, output_value: dict):
+            self._name = tool_name
+            self._output_value = output_value
+            self.calls = []
+
+        @property
+        def name(self):
+            return self._name
+
+        @property
+        def description(self):
+            return self._name
+
+        @property
+        def permission_level(self):
+            return "LOW_RISK"
+
+        @property
+        def requires_confirmation(self):
+            return False
+
+        def validate_params(self, _params):
+            return True
+
+        def get_schema(self):
+            return {"name": self.name, "description": self.description, "parameters": {"type": "object"}}
+
+        async def execute(self, params):
+            self.calls.append(params)
+            return ToolResult(success=True, output=self._output_value)
+
+    browser_tool = _MockTool("browser_control", {"title": "Piantini vs Naco"})
+    delegate_tool = _MockTool("delegate_task", {"report": "Informe generado"})
+    runtime_tool = _MockTool("computer.runtime", {"ok": True, "status": "started"})
+
+    registry = ToolRegistry()
+    registry.register_tool(browser_tool)
+    registry.register_tool(delegate_tool)
+    registry.register_tool(runtime_tool)
+    registry.register_tool(RequestCapabilityTool())
+
+    steps = iter([
+        SimpleNamespace(
+            content="",
+            tool_calls=[SimpleNamespace(id="tc-1", name="browser_control", arguments={"action": "navigate", "url": "https://example.com"})],
+        ),
+        SimpleNamespace(
+            content="",
+            tool_calls=[SimpleNamespace(id="tc-2", name="delegate_task", arguments={"task": "Generar informe"})],
+        ),
+        SimpleNamespace(
+            content="",
+            tool_calls=[SimpleNamespace(id="tc-3", name="request_capability", arguments={"family": "windows", "reason": "Now run computer use"})],
+        ),
+        SimpleNamespace(
+            content="",
+            tool_calls=[SimpleNamespace(id="tc-4", name="computer.runtime", arguments={"action": "start"})],
+        ),
+        ChatResponse(content="Listo", model="mock-model", provider="mock", usage=None, finish_reason="stop"),
+    ])
+    schemas_seen = []
+
+    async def tool_call(messages, tools=None, model=None, **_kwargs):
+        schemas_seen.append([t["name"] for t in (tools or [])])
+        return next(steps)
+
+    provider = SimpleNamespace(
+        tool_call=AsyncMock(side_effect=tool_call),
+        chat=AsyncMock(return_value=ChatResponse(
+            content="Listo",
+            model="mock-model",
+            provider="mock",
+            usage=None,
+            finish_reason="stop",
+        )),
+        supports_tool_calling=True,
+    )
+    provider_registry = SimpleNamespace(
+        get_provider=lambda _pid: provider,
+        get_registered_provider=lambda _pid: provider,
+    )
+    candidate = SimpleNamespace(provider_id="mock", model_id="mock-model", key_slot=0, vision=True)
+    async def execute_with_fallback(fn, _req, ctx):
+        return await fn(candidate, ctx)
+
+    fallback_manager = SimpleNamespace(
+        execute_with_fallback=execute_with_fallback,
+    )
+    loop = ReActLoop(
+        model_router=None,
+        provider_registry=provider_registry,
+        fallback_manager=fallback_manager,
+        tool_registry=registry,
+        key_manager=SimpleNamespace(get_key=lambda _pid, _slot: "mock-key"),
+        event_bus=SimpleNamespace(publish=AsyncMock()),
+        role_config=SimpleNamespace(
+            get_assignment=lambda _role: SimpleNamespace(requirements=TaskRequirements())
+        ),
+    )
+
+    loop._request_tool_confirmation = AsyncMock(return_value=True)
+    result = asyncio.run(
+        loop.execute(
+            messages=[ChatMessage(role="user", content=prompt)],
+            task_id="task-multi-stage",
+            screen_request_active=True,
+        )
+    )
+
+    assert result.content == "Listo"
+    # Step 1 must have browser_control and delegate_task without prematurely starting computer.runtime.
+    assert "browser_control" in schemas_seen[0]
+    assert "delegate_task" in schemas_seen[0]
+    assert "computer.runtime" not in schemas_seen[0]
+    # After request_capability(family="windows"), computer.runtime becomes available and runs.
+    assert "computer.runtime" in schemas_seen[3]
+    assert len(browser_tool.calls) == 1
+    assert len(delegate_tool.calls) == 1
+    assert runtime_tool.calls == [{"action": "start"}]
+
+
+def test_immediate_desktop_control_in_v2_keeps_computer_runtime():
+    from services.agent.core.tool_registry import ToolRegistry
+    from services.agent.tools.base_tool import BaseTool, ToolResult
+
+    class _RuntimeTool(BaseTool):
+        def __init__(self):
+            self.calls = []
+
+        @property
+        def name(self):
+            return "computer.runtime"
+
+        @property
+        def description(self):
+            return "Desktop runtime"
+
+        @property
+        def permission_level(self):
+            return "EXECUTE"
+
+        @property
+        def requires_confirmation(self):
+            return False
+
+        def validate_params(self, _params):
+            return True
+
+        def get_schema(self):
+            return {"name": self.name, "description": self.description, "parameters": {"type": "object"}}
+
+        async def execute(self, params):
+            self.calls.append(params)
+            if params.get("action") == "screenshot":
+                return ToolResult(success=True, output=b"img")
+            return ToolResult(success=True, output={"ok": True, "status": "started"})
+
+    runtime_tool = _RuntimeTool()
+    registry = ToolRegistry()
+    registry.register_tool(runtime_tool)
+
+    steps = iter([
+        SimpleNamespace(
+            content="",
+            tool_calls=[SimpleNamespace(id="tc-1", name="computer.runtime", arguments={"action": "launch", "application": "notepad"})],
+        ),
+        ChatResponse(content="Abierto", model="mock-model", provider="mock", usage=None, finish_reason="stop"),
+    ])
+    schemas_seen = []
+
+    async def tool_call(messages, tools=None, model=None, **_kwargs):
+        schemas_seen.append([t["name"] for t in (tools or [])])
+        return next(steps)
+
+    provider = SimpleNamespace(
+        tool_call=AsyncMock(side_effect=tool_call),
+        chat=AsyncMock(return_value=ChatResponse(
+            content="Listo",
+            model="mock-model",
+            provider="mock",
+            usage=None,
+            finish_reason="stop",
+        )),
+        supports_tool_calling=True,
+    )
+    provider_registry = SimpleNamespace(
+        get_provider=lambda _pid: provider,
+        get_registered_provider=lambda _pid: provider,
+    )
+    candidate = SimpleNamespace(provider_id="mock", model_id="mock-model", key_slot=0, vision=True)
+    async def execute_with_fallback(fn, _req, ctx):
+        return await fn(candidate, ctx)
+
+    fallback_manager = SimpleNamespace(
+        execute_with_fallback=execute_with_fallback,
+    )
+    loop = ReActLoop(
+        model_router=None,
+        provider_registry=provider_registry,
+        fallback_manager=fallback_manager,
+        tool_registry=registry,
+        key_manager=SimpleNamespace(get_key=lambda _pid, _slot: "mock-key"),
+        event_bus=SimpleNamespace(publish=AsyncMock()),
+        role_config=SimpleNamespace(
+            get_assignment=lambda _role: SimpleNamespace(requirements=TaskRequirements())
+        ),
+    )
+
+    loop._request_tool_confirmation = AsyncMock(return_value=True)
+    prompt = "Usa computer use para abrir el Bloc de notas"
+    result = asyncio.run(
+        loop.execute(
+            messages=[ChatMessage(role="user", content=prompt)],
+            task_id="task-immediate-v2",
+            screen_request_active=True,
+        )
+    )
+
+    assert result.content == "Abierto"
+    assert schemas_seen[0] == ["computer.runtime"]
+    assert any(call.get("action") == "launch" for call in runtime_tool.calls)
+
+
+def test_desktop_control_can_chain_to_other_capabilities_via_request_capability():
+    from services.agent.core.tool_registry import ToolRegistry
+    from services.agent.tools.base_tool import BaseTool, ToolResult
+    from services.agent.tools.request_capability_tool import RequestCapabilityTool
+
+    class _MockTool(BaseTool):
+        def __init__(self, tool_name: str, output_value):
+            self._name = tool_name
+            self._output_value = output_value
+            self.calls = []
+
+        @property
+        def name(self):
+            return self._name
+
+        @property
+        def description(self):
+            return self._name
+
+        @property
+        def permission_level(self):
+            return "LOW_RISK"
+
+        @property
+        def requires_confirmation(self):
+            return False
+
+        def validate_params(self, _params):
+            return True
+
+        def get_schema(self):
+            return {"name": self.name, "description": self.description, "parameters": {"type": "object"}}
+
+        async def execute(self, params):
+            self.calls.append(params)
+            if callable(self._output_value):
+                return self._output_value(params)
+            return ToolResult(success=True, output=self._output_value)
+
+    runtime_tool = _MockTool(
+        "computer.runtime",
+        lambda params: ToolResult(success=True, output=b"img")
+        if params.get("action") == "screenshot"
+        else ToolResult(success=True, output={"ok": True, "status": "started"}),
+    )
+    shell_tool = _MockTool("shell_tool", {"stdout": "done"})
+    delegate_tool = _MockTool("delegate_task", {"ok": True})
+
+    registry = ToolRegistry()
+    registry.register_tool(runtime_tool)
+    registry.register_tool(shell_tool)
+    registry.register_tool(delegate_tool)
+    registry.register_tool(RequestCapabilityTool())
+
+    steps = iter([
+        SimpleNamespace(
+            content="",
+            tool_calls=[SimpleNamespace(id="tc-1", name="computer.runtime", arguments={"action": "launch", "application": "notepad"})],
+        ),
+        SimpleNamespace(
+            content="",
+            tool_calls=[SimpleNamespace(id="tc-2", name="request_capability", arguments={"family": "coding", "reason": "Run verification script next"})],
+        ),
+        SimpleNamespace(
+            content="",
+            tool_calls=[SimpleNamespace(id="tc-3", name="shell_tool", arguments={"command": "echo ok"})],
+        ),
+        ChatResponse(content="Encadenado", model="mock-model", provider="mock", usage=None, finish_reason="stop"),
+    ])
+    schemas_seen = []
+
+    async def tool_call(messages, tools=None, model=None, **_kwargs):
+        schemas_seen.append([t["name"] for t in (tools or [])])
+        return next(steps)
+
+    provider = SimpleNamespace(
+        tool_call=AsyncMock(side_effect=tool_call),
+        chat=AsyncMock(return_value=ChatResponse(
+            content="Encadenado",
+            model="mock-model",
+            provider="mock",
+            usage=None,
+            finish_reason="stop",
+        )),
+        supports_tool_calling=True,
+    )
+    provider_registry = SimpleNamespace(
+        get_provider=lambda _pid: provider,
+        get_registered_provider=lambda _pid: provider,
+    )
+    candidate = SimpleNamespace(provider_id="mock", model_id="mock-model", key_slot=0, vision=True)
+
+    async def execute_with_fallback(fn, _req, ctx):
+        return await fn(candidate, ctx)
+
+    loop = ReActLoop(
+        model_router=None,
+        provider_registry=provider_registry,
+        fallback_manager=SimpleNamespace(execute_with_fallback=execute_with_fallback),
+        tool_registry=registry,
+        key_manager=SimpleNamespace(get_key=lambda _pid, _slot: "mock-key"),
+        event_bus=SimpleNamespace(publish=AsyncMock()),
+        role_config=SimpleNamespace(
+            get_assignment=lambda _role: SimpleNamespace(requirements=TaskRequirements())
+        ),
+    )
+    loop._request_tool_confirmation = AsyncMock(return_value=True)
+    prompt = "Usa computer use para abrir el Bloc de notas y luego ejecuta un script"
+    result = asyncio.run(
+        loop.execute(
+            messages=[ChatMessage(role="user", content=prompt)],
+            task_id="task-chain-from-desktop",
+            screen_request_active=True,
+        )
+    )
+
+    assert result.content == "Encadenado"
+    assert "shell_tool" not in schemas_seen[0]
+    assert "request_capability" in schemas_seen[0]
+    assert "shell_tool" in schemas_seen[2]
+    assert len(shell_tool.calls) == 1
+
+
+def test_goal_mode_offers_all_tools_and_disables_ask_user_question():
+    from services.agent.core.tool_registry import ToolRegistry
+    from services.agent.tools.base_tool import BaseTool, ToolResult
+
+    class _MockTool(BaseTool):
+        def __init__(self, tool_name: str):
+            self._name = tool_name
+
+        @property
+        def name(self):
+            return self._name
+
+        @property
+        def description(self):
+            return self._name
+
+        @property
+        def permission_level(self):
+            return "LOW_RISK"
+
+        @property
+        def requires_confirmation(self):
+            return False
+
+        def validate_params(self, _params):
+            return True
+
+        def get_schema(self):
+            return {"name": self.name, "description": self.description, "parameters": {"type": "object"}}
+
+        async def execute(self, _params):
+            return ToolResult(success=True, output={})
+
+    registry = ToolRegistry()
+    for name in ("ask_user_question", "browser_control", "shell_tool", "delegate_task", "filesystem_tool"):
+        registry.register_tool(_MockTool(name))
+
+    schemas_seen = []
+
+    async def tool_call(messages, tools=None, model=None, **_kwargs):
+        schemas_seen.append({t["name"] for t in (tools or [])})
+        return ChatResponse(content="Objetivo completado", model="mock-model", provider="mock", usage=None, finish_reason="stop")
+
+    provider = SimpleNamespace(tool_call=AsyncMock(side_effect=tool_call), supports_tool_calling=True)
+    provider_registry = SimpleNamespace(get_provider=lambda _pid: provider, get_registered_provider=lambda _pid: provider)
+    candidate = SimpleNamespace(provider_id="mock", model_id="mock-model", key_slot=0, vision=True)
+
+    async def execute_with_fallback(fn, _req, ctx):
+        return await fn(candidate, ctx)
+
+    loop = ReActLoop(
+        model_router=None,
+        provider_registry=provider_registry,
+        fallback_manager=SimpleNamespace(execute_with_fallback=execute_with_fallback),
+        tool_registry=registry,
+        key_manager=SimpleNamespace(get_key=lambda _pid, _slot: "mock-key"),
+        event_bus=SimpleNamespace(publish=AsyncMock()),
+        role_config=SimpleNamespace(get_assignment=lambda _role: SimpleNamespace(requirements=TaskRequirements())),
+    )
+    assert loop.tool_routing_mode == "v2"
+
+    result = asyncio.run(
+        loop.execute(
+            messages=[ChatMessage(role="user", content="Completa la tarea")],
+            task_id="task-goal-all-tools",
+            goal_mode=True,
+        )
+    )
+
+    assert result.content == "Objetivo completado"
+    assert "ask_user_question" not in schemas_seen[0]
+    assert {"browser_control", "shell_tool", "delegate_task", "filesystem_tool"} <= schemas_seen[0]

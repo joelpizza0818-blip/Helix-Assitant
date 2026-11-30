@@ -60,12 +60,18 @@ def _windows_short_path(value: str) -> str:
 
 class MCPClient:
     def __init__(self, server_command: str = None, server_url: str = None,
-                 sandbox_enabled: bool = False, sandbox_mode: str = "restricted"):
+                 sandbox_enabled: bool = False, sandbox_mode: str = "restricted",
+                 server_args: list[str] | None = None,
+                 server_cwd: str | None = None,
+                 server_env: dict[str, str] | None = None):
         if server_url is not None:
             raise ValueError(
                 "MCP URL transport is not supported; provide a local stdio server_command."
             )
         self.server_command = server_command
+        self.server_args = list(server_args or [])
+        self.server_cwd = server_cwd
+        self.server_env = dict(server_env or {})
         self.sandbox_enabled = sandbox_enabled
         self.sandbox_mode = sandbox_mode
         self.process = None
@@ -103,7 +109,11 @@ class MCPClient:
             self._stderr_tail.clear()
             self._protocol_error = None
             self._disconnecting = False
-            args = shlex.split(self.server_command)
+            args = (
+                list(self.server_args)
+                if self.server_args
+                else shlex.split(self.server_command or "")
+            )
             if not args:
                 raise ValueError("MCP server command must not be empty.")
             try:
@@ -118,12 +128,19 @@ class MCPClient:
                             _windows_short_path(executable),
                             *args[1:],
                         ]
+                if self.sandbox_enabled:
+                    process_env = self._sandbox_env(self.sandbox_mode)
+                elif self.server_env:
+                    process_env = {**os.environ, **self.server_env}
+                else:
+                    process_env = None
                 self.process = await asyncio.create_subprocess_exec(
                     *command_args,
+                    cwd=self.server_cwd,
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
-                    env=self._sandbox_env(self.sandbox_mode) if self.sandbox_enabled else None,
+                    env=process_env,
                 )
             except (OSError, ValueError) as error:
                 raise RuntimeError(
@@ -401,12 +418,23 @@ class MCPClientManager:
         for client in self.clients.values():
             client.configure_sandbox(self.sandbox_enabled, self.sandbox_mode)
 
-    async def add_server(self, name: str, command: str = None, url: str = None) -> MCPClient:
+    async def add_server(
+        self,
+        name: str,
+        command: str = None,
+        url: str = None,
+        args: list[str] | None = None,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+    ) -> MCPClient:
         client = MCPClient(
             server_command=command,
             server_url=url,
             sandbox_enabled=self.sandbox_enabled,
             sandbox_mode=self.sandbox_mode,
+            server_args=args,
+            server_cwd=cwd,
+            server_env=env,
         )
         try:
             await client.connect()

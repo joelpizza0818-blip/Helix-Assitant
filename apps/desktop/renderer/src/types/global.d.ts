@@ -13,7 +13,105 @@ declare global {
   }
 }
 
+export type KeylessProviderState =
+  | 'connected'
+  | 'disconnected'
+  | 'pending'
+  | 'expired'
+  | 'error'
+  | 'unsupported'
+
+export interface KeylessCopilotStatus {
+  provider_id: 'copilot'
+  name?: string
+  state: KeylessProviderState
+  authenticated: boolean
+  connected: boolean
+  account?: string | null
+  detail?: string
+  hint?: string
+  error_code?: string | null
+  plan?: string | null
+  avatar_url?: string | null
+  models_count?: number
+  models?: string[]
+}
+
+export interface KeylessOpenCodeStatus {
+  provider_id: 'opencode'
+  name?: string
+  state: KeylessProviderState
+  running: boolean
+  url?: string
+  version?: string | null
+  models_count?: number
+  credentials?: Array<{
+    id?: string
+    integration?: string | null
+    label?: string | null
+    active?: boolean
+  }>
+  accounts?: Array<{ integration?: string | null; label?: string | null }>
+  detail?: string
+  hint?: string
+}
+
+export interface KeylessClaudeCodeStatus {
+  provider_id: 'claude_code'
+  name?: string
+  state: KeylessProviderState
+  running: boolean
+  url?: string
+  cli_installed?: boolean
+  credentials?: boolean
+  models_count?: number
+  detail?: string
+  hint?: string
+}
+
+export interface KeylessCodexStatus {
+  provider_id: 'openai_codex'
+  name?: string
+  state: KeylessProviderState
+  authenticated: boolean
+  connected: boolean
+  account?: string | null
+  detail?: string
+  hint?: string
+  error_code?: string | null
+  auth_mode?: 'chatgpt' | 'apikey' | string | null
+  expires_in?: number | null
+  user_info?: {
+    name?: string | null
+    email?: string | null
+    picture?: string | null
+    sub?: string | null
+  } | null
+  codex_desktop_installed?: boolean
+  has_manual_token?: boolean
+  models_count?: number
+}
+
+export interface KeylessAntigravityStatus {
+  provider_id: 'antigravity'
+  name?: string
+  state: KeylessProviderState
+  running: boolean
+  models_count?: number
+  detail?: string
+  hint?: string
+}
+
+export interface KeylessProviderStatusMap {
+  copilot?: KeylessCopilotStatus
+  opencode?: KeylessOpenCodeStatus
+  claude_code?: KeylessClaudeCodeStatus
+  openai_codex?: KeylessCodexStatus
+  antigravity?: KeylessAntigravityStatus
+}
+
 export interface HelixAPI {
+  requestAgent: (type: string, payload?: unknown) => Promise<unknown>
   sendMessage: (payload: {
     text: string
     conversation_id: string
@@ -26,9 +124,12 @@ export interface HelixAPI {
   emergencyStop: () => void
   confirmAction: (requestId: string) => void
   rejectAction: (requestId: string) => void
+  answerUserQuestion: (requestId: string, key: string, text?: string) => void
   quit: () => void
   openToolbox: () => void
   openAgentPanel: () => void
+  toggleOrchestrationGraph: () => void
+  closeOrchestrationGraph: () => void
   ensureOllama?: () => Promise<{ ok: boolean; status?: string }>
   setFloatingWindowMode: (mode: 'full' | 'suppressed') => Promise<void>
   openExternal: (url: string) => void
@@ -58,14 +159,6 @@ export interface HelixAPI {
     output: string
   }>
   getDeveloperTerminalStatus: () => Promise<DeveloperTerminalStatus>
-  getComputerUseStatus: () => Promise<ComputerUseStatus>
-  startComputerUseSetup: () => Promise<ComputerUseSetupResult>
-  requestHostDesktopConsent: () => Promise<{ accepted: boolean }>
-  onDockerDesktopProgress: (fn: (progress: DockerDesktopProgress) => void) => () => void
-  startDockerDesktop: () => Promise<DockerDesktopStatus>
-  stopDockerDesktop: () => Promise<DockerDesktopStatus>
-  detectDesktopApps: () => Promise<DesktopAppRecommendation[]>
-  installDesktopApps: (ids: string[]) => Promise<{ installed: boolean }>
   startDeveloperTerminal: (options: {
     project_id: string
     shell: DeveloperTerminalShell
@@ -92,6 +185,7 @@ export interface HelixAPI {
     relativePath: string,
     entryType: 'file' | 'folder',
   ) => Promise<ProjectFilesResult>
+  initializeProject: (projectId: string, template: 'blank' | 'custom' | 'python' | 'node' | 'web') => Promise<unknown>
   importProjectFiles: (projectId: string, targetDirectory: string) => Promise<ProjectFilesResult>
   setActiveProject: (projectId: string | null) => Promise<{ active_project_id: string | null }>
   getProjectGraph: (projectId: string) => Promise<ProjectGraph>
@@ -115,6 +209,16 @@ export interface HelixAPI {
   getTasks: () => Promise<TaskDefinition[]>
   getSubagentProfiles: () => Promise<AgentProfile[]>
   getSubagentStatus: () => Promise<AgentLifecycleEvent[]>
+  getSubagentChatHistory: (profileId: string) => Promise<AgentChatHistoryMessage[]>
+  getSubagentGroups: () => Promise<AgentGroup[]>
+  getSubagentGroupMessages: (groupId: string) => Promise<AgentGroupMessage[]>
+  createSubagentGroup: (name: string, participants: string[]) => Promise<AgentGroup>
+  sendSubagentGroupMessage: (
+    groupId: string,
+    message: string,
+    attachments: AgentChatAttachment[],
+    mentions: string[],
+  ) => Promise<AgentGroupMessage>
   getSubagentRoutingOptions: () => Promise<AgentRoutingOptions>
   createSubagentProfile: (profile: AgentProfileDraft) => Promise<AgentProfile>
   updateSubagentProfile: (profileId: string, profile: AgentProfileDraft) => Promise<AgentProfile>
@@ -127,6 +231,7 @@ export interface HelixAPI {
   chatWithSubagent: (
     profileId: string,
     message: string,
+    attachments?: AgentChatAttachment[],
   ) => Promise<AgentChatResponse>
   getSubagentMemories: (profileId: string) => Promise<UserMemory[]>
   saveSubagentMemory: (
@@ -158,6 +263,68 @@ export interface HelixAPI {
   installCapability: (manifest: CapabilityPackManifest) => Promise<CapabilityPackState>
   cancelCapability: (id: string) => Promise<boolean>
   validateKey: (provider: ProviderID, slot: KeySlot, key: string) => Promise<KeyHealth>
+  startCopilotLogin: () => Promise<{
+    device_code: string
+    user_code: string
+    verification_uri: string
+    verification_uri_complete?: string
+    expires_in: number
+    interval: number
+    retry_after?: number
+    status?: string
+    message?: string
+  }>
+  pollCopilotLogin: (deviceCode: string) => Promise<{
+    status: string
+    access_token?: string
+    has_copilot?: boolean
+    retry_after?: number
+    interval?: number
+    account?: { login?: string | null; name?: string | null } | null
+    message?: string
+    warning?: string | null
+  }>
+  getKeylessProviderStatus: () => Promise<KeylessProviderStatusMap>
+  disconnectKeylessProvider: (
+    providerId: string,
+    target?: string,
+  ) => Promise<{ status: string; provider_id?: string; message?: string }>
+  saveCodexAuth: (token: string) => Promise<{ status: string; provider_id: string; message?: string }>
+  connectCodexDesktop: () => Promise<{
+    status: string
+    provider_id?: string
+    user_info?: { name?: string | null; email?: string | null; picture?: string | null; sub?: string | null }
+    message?: string
+    hint?: string
+  }>
+  refreshCodexDesktopToken: () => Promise<{ status: string; provider_id?: string; message?: string; hint?: string }>
+  startOpenCodeServer: () => Promise<{
+    started: boolean
+    url?: string
+    error?: string
+    message?: string
+    version?: string | null
+    already_running?: boolean
+  }>
+  stopOpenCodeServer: () => Promise<{ stopped: boolean; error?: string; message?: string; reason?: string }>
+  getOpenCodePairingLink: () => Promise<{
+    ok: boolean
+    pairing_url?: string
+    error?: string
+    expires_in?: number
+    single_use?: boolean
+    url?: string
+  }>
+  connectAntigravity: () => Promise<{ status: string; provider_id?: string; message?: string }>
+  saveCopilotToken: (token: string) => Promise<{
+    status: string
+    has_copilot_session?: boolean
+    message?: string
+    hint?: string
+  }>
+  refreshKeylessModels: (
+    providerId?: string,
+  ) => Promise<{ status: string; models: Record<string, number> }>
   getSkills: () => Promise<SkillSummary[]>
   saveSkill: (skill: SkillDraft) => Promise<SkillSummary>
   deleteSkill: (name: string) => Promise<void>
@@ -184,12 +351,24 @@ export interface HelixAPI {
   onFallbackEvent: (fn: (event: FallbackEvent) => void) => () => void
   onBrowserProgress: (fn: (event: BrowserProgressEvent) => void) => () => void
   onBrowserFrame: (fn: (event: BrowserFrameEvent) => void) => () => void
-  onDesktopFrame: (fn: (event: DesktopFrameEvent) => void) => () => void
-  onDesktopControlStatus: (fn: (event: DesktopControlStatusEvent) => void) => () => void
-  stopDesktopControl: () => void
+  getElevationStatus: () => Promise<{ platform: string; isElevated: boolean; canElevate: boolean }>
+  relaunchElevated: () => Promise<{ ok: boolean; alreadyElevated?: boolean; cancelled?: boolean; error?: string }>
+  computerRuntimeStart: (payload?: unknown) => Promise<unknown>
+  computerRuntimePerform: (request: unknown) => Promise<ComputerRuntimeResult>
+  computerRuntimeCancel: (reason?: string) => Promise<unknown>
+  computerRuntimeStop: (reason?: string) => Promise<unknown>
+  computerRuntimeStatus: () => Promise<unknown>
+  computerRuntimeScreenshot: (payload?: unknown) => Promise<unknown>
+  computerRuntimeOcr: () => Promise<unknown>
+  computerRuntimeAccessibilityTree: (payload?: unknown) => Promise<unknown>
+  onComputerRuntimeEvent: (fn: (event: ComputerRuntimeEvent) => void) => () => void
   onModelRequest: (fn: (request: ModelRequestEvent) => void) => () => void
+  onToolRoutingKpi: (fn: (event: ToolRoutingKpi) => void) => () => void
   onConfirmationRequest: (fn: (req: ConfirmationRequest) => void) => () => void
   onConfirmationResolved: (fn: (request: { request_id: string }) => void) => () => void
+  onUserQuestion: (fn: (question: UserQuestion) => void) => () => void
+  onUserQuestionResolved: (fn: (payload: { request_id: string; status?: string }) => void) => () => void
+  onSubagentDirectMessage: (fn: (message: AgentDirectMessage) => void) => () => void
   onError: (fn: (err: AgentError) => void) => () => void
   onProviderUpdate: (fn: (providers: ProviderStatus[]) => void) => () => void
   onHandLandmarks: (fn: (landmarks: HandLandmarkEvent) => void) => () => void
@@ -287,6 +466,39 @@ export interface AgentChatResponse {
   name: string
   color: string
   response: string
+}
+
+export interface AgentChatAttachment {
+  name: string
+  mime_type: string
+  data_base64: string
+}
+
+export interface AgentChatHistoryMessage {
+  role: 'user' | 'assistant'
+  content: string
+  image_mime_type?: string
+  image_data_base64?: string
+}
+
+export interface AgentGroup {
+  group_id: string
+  name: string
+  members: string[]
+  created_at: string
+  message_count?: number
+}
+
+export interface AgentGroupMessage {
+  message_id: string
+  group_id: string
+  sender_id: string
+  sender_name: string
+  role: 'user' | 'assistant'
+  content: string
+  mentions: string[]
+  attachments: Array<AgentChatAttachment & { size?: number }>
+  created_at: string
 }
 
 export interface MobilePairingInvitation {
@@ -413,7 +625,7 @@ export type UpdaterStatus =
   | { status: 'error'; message: string }
   | { status: 'unsupported' }
 
-export type ProviderID = 'openai' | 'anthropic' | 'google' | 'groq' | 'openrouter' | 'custom' | string
+export type ProviderID = 'openai' | 'anthropic' | 'google' | 'groq' | 'openrouter' | 'copilot' | 'opencode' | 'claude_code' | 'openai_codex' | 'custom' | string
 // API key pools are expandable; the first three slots are always shown.
 export type KeySlot = number
 export type KeyHealth = 'healthy' | 'rate_limited' | 'quota_exceeded' | 'billing_exhausted' | 'auth_error' | 'unavailable' | 'unconfigured'
@@ -569,6 +781,7 @@ export interface AgentMessage {
   role: 'user' | 'assistant' | 'system' | 'tool'
   content: string
   timestamp: string
+  conversation_id?: string
   model?: string
   provider?: ProviderID
   tool_name?: string
@@ -581,10 +794,19 @@ export interface AgentMessage {
 export interface AgentLifecycleEvent {
   event_type?: string
   agent_id: string
+  group_id?: string
+  message_id?: string
+  sender_id?: string | null
+  mentions?: string[]
+  error?: string | null
   parent_id?: string | null
   profile_id?: string | null
   name?: string | null
   color?: string | null
+  cancellation_reason?: string | null
+  retryable?: boolean
+  retry_count?: number
+  retry_of?: string | null
   role?: string
   status?: string
   task_id?: string | null
@@ -722,21 +944,27 @@ export interface BrowserFrameEvent {
   image_base64: string
 }
 
-export interface DesktopFrameEvent {
-  task_id: string
-  mime_type: 'image/jpeg'
-  image_base64: string
-  source?: 'windows_host' | 'docker_guest'
-  window_title?: string
-  cursor?: { x: number; y: number; visible: boolean }
-  captured_at: string
+export interface ComputerRuntimeEvent {
+  kind: 'cursor' | 'pulse' | 'target' | 'frame' | 'card' | 'state'
+    | 'warning' | 'status' | 'action_result'
+  payload: Record<string, unknown>
+  timestamp: string
 }
 
-export interface DesktopControlStatusEvent {
-  active: boolean
-  task_id?: string
-  action?: string
-  desktop_backend?: 'windows_host' | 'docker_guest'
+export interface ComputerRuntimeResult {
+  ok: boolean
+  action: string
+  status: string
+  session_id?: string
+  confidence?: number
+  failure_reason?: string
+  safe_retry?: boolean
+  confirmation_required?: boolean
+  content_is_untrusted?: boolean
+  target?: Record<string, unknown>
+  window?: Record<string, unknown>
+  verification?: Record<string, unknown>
+  evidence?: Record<string, unknown>
 }
 
 export interface ConfirmationRequest {
@@ -746,6 +974,36 @@ export interface ConfirmationRequest {
   why: string
   level: PermissionLevel
   created_at: string
+}
+
+export interface AgentDirectMessage {
+  message_id: string
+  sender_id: string
+  sender_profile_id?: string | null
+  sender_name: string
+  recipient_id: string
+  recipient_agent_id?: string | null
+  recipient_name: string
+  created_at: string
+}
+
+export interface UserQuestionOption {
+  key: string
+  label: string
+  free_text: boolean
+}
+
+export interface UserQuestion {
+  id: string
+  question: string
+  options: UserQuestionOption[]
+  allow_free_text: boolean
+  created_at: string
+  origin?: 'main' | 'subagent'
+  origin_agent_id?: string | null
+  parent_id?: string | null
+  profile_id?: string | null
+  requires_parent_review?: boolean
 }
 
 export interface BrowserExtensionInfo {
@@ -826,6 +1084,23 @@ export interface AgentError {
   model_requests?: ModelRequestEvent[]
 }
 
+export interface ToolRoutingKpi {
+  engine: 'v1' | 'v2' | string
+  first_submission: boolean
+  conversation_id?: string | null
+  task_id?: string | null
+  phases_ms: { router: number; schema: number; provider: number }
+  total_ms: number
+  provider_calls: number
+  offered_tools: number
+  unique_tools?: number
+  offered_tool_names?: string[]
+  registered_tools?: number
+  schema_reduction_pct?: number
+  tokens?: { prompt: number | null; completion: number | null; total: number | null }
+  routing_metrics?: Record<string, number>
+}
+
 export interface HelixSettings {
   voice_enabled: boolean
   activation_phrase_enabled?: boolean
@@ -865,8 +1140,6 @@ export interface HelixSettings {
   display_index?: number
   screen_capture_interval_ms?: number
   screen_context_enabled?: boolean
-  computer_use_mode?: 'auto' | 'isolated' | 'host'
-  computer_use_host_consent?: boolean
   model_decides_screen_vision_enabled?: boolean
   continuous_screen_vision_enabled?: boolean
   continuous_screen_vision_interval_ms?: number
@@ -886,6 +1159,8 @@ export interface HelixSettings {
   success_sound_preset?: string
   error_sound_preset?: string
   browser_control_mode?: 'extension' | 'playwright'
+  browser_target?: 'isolated' | 'main'
+  browser_cdp_endpoint?: string
   browser_engine?: 'chromium' | 'firefox' | 'webkit'
   browser_channel?: 'bundled' | 'chrome' | 'msedge'
   browser_headless?: boolean
@@ -908,6 +1183,8 @@ export interface HelixSettings {
   memory_similarity_threshold?: number
   execution_memory_ttl?: 'session' | '30_days' | 'permanent'
   developer_mode_enabled?: boolean
+  tool_routing_mode?: 'v1' | 'v2'
+  tool_routing_shadow_enabled?: boolean
 }
 
 export type DeveloperTerminalShell = 'powershell' | 'cmd' | 'bash'
@@ -916,47 +1193,6 @@ export interface DeveloperTerminalStatus {
   supported: boolean
   shells: DeveloperTerminalShell[]
   reason?: string
-}
-
-export interface DockerDesktopProgress {
-  phase: 'checking' | 'building' | 'starting' | 'ready'
-  message: string
-}
-
-export interface DockerDesktopStatus {
-  supported: boolean
-  engineAvailable: boolean
-  imageReady: boolean
-  containerExists: boolean
-  running: boolean
-  ready: boolean
-  provisioning: boolean
-  resourceConflict: boolean
-  lastError: string | null
-}
-
-export interface DesktopAppRecommendation {
-  id: string
-  sourceName: string
-  equivalent: string | null
-  packageName: string | null
-}
-
-export interface ComputerUseStatus {
-  mode: 'auto' | 'isolated' | 'host'
-  hostConsent: boolean
-  isolatedSupported: boolean
-  isolatedReady: boolean
-  installationComplete: boolean
-  guestRunning: boolean
-  preparing: boolean
-  progressPhase: DockerDesktopProgress['phase'] | null
-  lastError: string | null
-}
-
-export interface ComputerUseSetupResult {
-  status: 'in_progress' | 'unsupported' | 'unavailable'
-  message: string
 }
 
 export interface DeveloperTerminalDataEvent {

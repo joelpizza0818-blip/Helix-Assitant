@@ -410,6 +410,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       unawaited(_requestMobileConfirmation(event.payload, link));
       return;
     }
+    if (event.type == 'question_asked' || event.type == 'USER_QUESTION') {
+      unawaited(_handleMobileQuestion(event.payload, link));
+      return;
+    }
     if (event.type == 'task_update') {
       _updateProgress(event.payload, link);
       return;
@@ -573,6 +577,66 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         stack: stackTrace,
         library: 'HELIX mobile skills',
       ));
+    }
+  }
+
+  Future<void> _handleMobileQuestion(
+    Map<String, dynamic> payload,
+    _MobileLink link,
+  ) async {
+    final session = link.connection.session;
+    final questionId = payload['question_id']?.toString() ?? '';
+    final question = payload['question']?.toString() ?? 'Selecciona una opción';
+    final rawOptions = payload['options'];
+    final options = rawOptions is List
+        ? rawOptions.whereType<String>().toList(growable: false)
+        : const <String>[];
+    if (session == null || questionId.isEmpty || !mounted) return;
+    final customController = TextEditingController();
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF15161B),
+        title: Text(question, style: const TextStyle(fontSize: 16)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final opt in options)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.of(ctx).pop(opt),
+                    child: Text(opt),
+                  ),
+                ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: customController,
+                decoration: const InputDecoration(
+                  hintText: 'Otra respuesta...',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(customController.text.trim()),
+            child: const Text('Enviar'),
+          ),
+        ],
+      ),
+    );
+    customController.dispose();
+    if (chosen != null && chosen.isNotEmpty) {
+      await session.answerQuestion(questionId, chosen);
     }
   }
 

@@ -102,9 +102,70 @@ function isVisibleControl(element) {
   return true
 }
 
+function sameOriginDocuments() {
+  const documents = []
+  const visited = new Set()
+  const visit = (currentDocument) => {
+    if (!currentDocument || visited.has(currentDocument)) return
+    visited.add(currentDocument)
+    documents.push(currentDocument)
+    for (const frame of Array.from(currentDocument.querySelectorAll('iframe, frame'))) {
+      try {
+        visit(frame.contentDocument)
+      } catch {
+        // Cross-origin frames are intentionally excluded by the browser.
+      }
+    }
+  }
+  visit(document)
+  return documents
+}
+
+function accessiblePageRoots() {
+  const roots = []
+  const visited = new Set()
+  const visit = (root) => {
+    if (!root || visited.has(root)) return
+    visited.add(root)
+    roots.push(root)
+    for (const element of Array.from(root.querySelectorAll('*'))) {
+      if (element.shadowRoot) visit(element.shadowRoot)
+    }
+  }
+  for (const currentDocument of sameOriginDocuments()) visit(currentDocument)
+  return roots
+}
+
+function queryAllVisibleDocuments(selector) {
+  return accessiblePageRoots().flatMap((root) => (
+    Array.from(root.querySelectorAll(selector))
+  ))
+}
+
+function topViewportPoint(element, rect) {
+  let x = rect.left
+  let y = rect.top
+  let currentDocument = element.ownerDocument
+  while (currentDocument && currentDocument.defaultView?.frameElement) {
+    const frameRect = currentDocument.defaultView.frameElement.getBoundingClientRect()
+    x += frameRect.left
+    y += frameRect.top
+    currentDocument = currentDocument.defaultView.parent?.document
+  }
+  return { x, y }
+}
+
 function visiblePageSnapshot() {
-  const visibleText = document.body?.innerText ?? ''
-  const links = Array.from(document.querySelectorAll('a[href]'))
+  const visibleText = sameOriginDocuments()
+    .map((currentDocument) => currentDocument.body?.innerText ?? '')
+    .filter(Boolean)
+    .join('\n\n')
+    + accessiblePageRoots()
+      .filter((root) => root !== document && root.host)
+      .map((root) => root.textContent ?? '')
+      .filter(Boolean)
+      .join('\n\n')
+  const links = queryAllVisibleDocuments('a[href]')
     .filter((link) => link.getClientRects().length > 0)
     .slice(0, 120)
     .map((link) => ({
@@ -112,9 +173,9 @@ function visiblePageSnapshot() {
       url: link.href,
     }))
     .filter((link) => link.url.startsWith('http://') || link.url.startsWith('https://'))
-  const formControls = Array.from(document.querySelectorAll(
+  const formControls = queryAllVisibleDocuments(
     'input, textarea, select, button, [contenteditable="true"], [role="textbox"], [role="combobox"], [role="searchbox"]',
-  ))
+  )
     .filter(isVisibleControl)
     .slice(0, 80)
     .map((field) => ({
@@ -132,17 +193,24 @@ function visiblePageSnapshot() {
       required: field.required === true || field.getAttribute('aria-required') === 'true',
       disabled: field.disabled === true || field.getAttribute('aria-disabled') === 'true',
     }))
-  const controls = Array.from(document.querySelectorAll(
+  const controls = queryAllVisibleDocuments(
     'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [role="combobox"], [role="searchbox"], [contenteditable="true"]',
-  ))
+  )
     .filter(isVisibleControl)
     .slice(0, 180)
     .map((element, index) => {
       let controlId = controlIdsByElement.get(element)
+      const persistedControlId = element.getAttribute('data-helix-control')
+      if (!controlId && /^helix-[a-f0-9]{32}-\d+$/.test(persistedControlId || '')) {
+        // A navigation recovery can reinject this script while the document
+        // remains alive. Reuse the marker so the previous snapshot selector
+        // remains valid across that reinjection.
+        controlId = persistedControlId
+      }
       if (!controlId) {
         controlId = `helix-${controlDocumentId}-${++nextControlId}`
-        controlIdsByElement.set(element, controlId)
       }
+      controlIdsByElement.set(element, controlId)
       element.setAttribute('data-helix-control', controlId)
       controlElementsById.set(controlId, element)
       return {
@@ -184,19 +252,22 @@ function findControlElement(selector) {
   const query = selector.trim()
   const generatedControl = query.match(/^\[data-helix-control="(helix-[a-f0-9]{32}-\d+)"\]$/)
   if (generatedControl) {
-    const element = controlElementsById.get(generatedControl[1])
+    const controlId = generatedControl[1]
+    const element = controlElementsById.get(controlId)
+      || queryAllVisibleDocuments(`[data-helix-control="${controlId}"]`)[0]
     if (!(element instanceof HTMLElement) || !element.isConnected) {
       throw new Error('This page control reference is stale. Refresh page content and use its current selector.')
     }
+    controlElementsById.set(controlId, element)
     return element
   }
   if (query.startsWith('label=')) {
     const label = query.slice(6).replace(/^["']|["']$/g, '').trim()
     if (!label) throw new Error('A form label is required after "label=".')
     const normalize = (value) => (value || '').replace(/\s+/g, ' ').trim().toLowerCase()
-    const candidates = Array.from(document.querySelectorAll(
+    const candidates = queryAllVisibleDocuments(
       'input:not([type="hidden"]), textarea, select, [role="textbox"], [role="combobox"], [role="searchbox"], [contenteditable="true"]',
-    )).filter(isVisibleControl)
+    ).filter(isVisibleControl)
     const labelsFor = (candidate) => {
       const associatedLabels = Array.from(candidate.labels || [])
         .map((item) => item.innerText || item.textContent || '')
@@ -237,9 +308,9 @@ function findControlElement(selector) {
   if (query.startsWith('text=')) {
     const text = query.slice(5).replace(/^["']|["']$/g, '').trim().toLowerCase()
     if (!text) throw new Error('A visible text label is required after "text=".')
-    const candidates = Array.from(document.querySelectorAll(
+    const candidates = queryAllVisibleDocuments(
       'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [role="combobox"], [role="searchbox"], [role="checkbox"], [role="radio"], [role="menuitem"], [contenteditable="true"]',
-    )).filter((candidate) => {
+    ).filter((candidate) => {
       if (!isVisibleControl(candidate)) return false
       const label = (
         candidate.getAttribute('aria-label')
@@ -276,9 +347,9 @@ function findControlElement(selector) {
   }
   if (element) return element
 
-  const visibleTextMatch = Array.from(document.querySelectorAll(
+  const visibleTextMatch = queryAllVisibleDocuments(
     'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [role="combobox"], [role="searchbox"], [role="checkbox"], [role="radio"], [role="menuitem"], [contenteditable="true"]',
-  )).filter(isVisibleControl)
+  ).filter(isVisibleControl)
     .filter((candidate) => (
       candidate.getAttribute('aria-label')
       || candidate.getAttribute('placeholder')
@@ -330,10 +401,13 @@ function findControl(selector, purpose) {
   element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'auto' })
   element.focus({ preventScroll: true })
   const updatedRect = element.getBoundingClientRect()
-  const x = Math.max(0, Math.min(window.innerWidth - 1, updatedRect.left + updatedRect.width / 2))
-  const y = Math.max(0, Math.min(window.innerHeight - 1, updatedRect.top + updatedRect.height / 2))
+  const point = topViewportPoint(element, updatedRect)
+  const x = Math.max(0, Math.min(window.top.innerWidth - 1, point.x + updatedRect.width / 2))
+  const y = Math.max(0, Math.min(window.top.innerHeight - 1, point.y + updatedRect.height / 2))
   const hitTarget = document.elementFromPoint(x, y)
-  if (!hitTarget || (hitTarget !== element && !element.contains(hitTarget))) {
+  const inEmbeddedDocument = element.ownerDocument !== document
+  if (!hitTarget || (!inEmbeddedDocument && hitTarget !== element && !element.contains(hitTarget))
+    || (inEmbeddedDocument && !(hitTarget instanceof HTMLIFrameElement || hitTarget instanceof HTMLFrameElement))) {
     throw new Error('Another page element covers the selected control; the action was not sent.')
   }
   showHelixCursor(element)
@@ -418,12 +492,19 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
       if (message.action === 'verify_type') {
         const { element } = findControl(message.selector, 'type')
-        const actual = 'value' in element && typeof element.value === 'string'
+        const rawActual = 'value' in element && typeof element.value === 'string'
           ? element.value
           : element.isContentEditable
             ? element.innerText
             : element.textContent ?? ''
-        if (actual !== message.text) {
+        const normalizeText = (value) => String(value || '')
+          .replace(/\r\n/g, '\n')
+          .replace(/\u00a0/g, ' ')
+          .trim()
+        const actual = normalizeText(rawActual)
+        const expected = normalizeText(message.text)
+        const singleLineExpected = expected.replace(/\n+/g, ' ')
+        if (actual !== expected && (element.tagName !== 'INPUT' || actual !== singleLineExpected)) {
           throw new Error('The selected control did not retain the requested text.')
         }
         sendResponse({ ok: true })

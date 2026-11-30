@@ -5,7 +5,7 @@ const AgentPanel = lazy(() => import('./components/AgentPanel/AgentPanel'))
 const FloatingUI = lazy(() => import('./components/FloatingUI/FloatingUI'))
 const Toolbox = lazy(() => import('./components/Toolbox/Toolbox'))
 const TaskManager = lazy(() => import('./components/TaskManager/TaskManager'))
-const DesktopPreview = lazy(() => import('./components/DesktopPreview/DesktopPreview'))
+const OrchestrationGraph = lazy(() => import('./components/OrchestrationGraph/OrchestrationGraph'))
 
 class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean }> {
   constructor(props: { children: React.ReactNode }) {
@@ -41,13 +41,13 @@ class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, { 
   }
 }
 
-function getWindowType(): 'floating' | 'toolbox' | 'tasks' | 'confirmation' | 'agents' | 'desktop-preview' {
+function getWindowType(): 'floating' | 'toolbox' | 'tasks' | 'confirmation' | 'agents' | 'orchestration' {
   const hash = window.location.hash.replace('#', '')
   if (hash === 'toolbox') return 'toolbox'
   if (hash === 'tasks') return 'tasks'
   if (hash === 'confirmation') return 'confirmation'
   if (hash === 'agents') return 'agents'
-  if (hash === 'desktop-preview') return 'desktop-preview'
+  if (hash === 'orchestration') return 'orchestration'
   return 'floating'
 }
 
@@ -68,7 +68,7 @@ export default function App() {
         {windowType === 'tasks' && <TaskManager />}
         {windowType === 'confirmation' && <ConfirmationToast />}
         {windowType === 'agents' && <AgentPanel />}
-        {windowType === 'desktop-preview' && <DesktopPreview />}
+        {windowType === 'orchestration' && <OrchestrationGraph />}
       </Suspense>
     </AppErrorBoundary>
   )

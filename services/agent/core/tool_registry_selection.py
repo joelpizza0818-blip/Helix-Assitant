@@ -26,6 +26,34 @@ _TOOL_TERM_GROUPS = (
 )
 _EXTERNAL_TOOL_SOURCES = {"mcp", "plugin", "hook"}
 
+# Familias léxicas por similitud textual de términos (exclusivo del motor V1).
+_V1_FAMILY_TERMS: dict[str, set[str]] = {
+    "browser": {"browser", "navegador", "website", "web", "url", "pagina", "página", "tab", "formulario", "clic"},
+    "research": {"search", "buscar", "busca", "investiga", "investigar", "averigua", "fuente", "precio", "actual", "noticias"},
+    "filesystem": {"archivo", "archivos", "carpeta", "folder", "file", "ruta", "path", "documento"},
+    "coding": {"código", "codigo", "code", "bug", "error", "debug", "stacktrace", "repositorio", "repo", "función", "function"},
+    "windows": {"windows", "aplicación", "aplicacion", "ventana", "escritorio", "mouse", "teclado", "programa"},
+    "vision": {"imagen", "imágenes", "imagenes", "captura", "pantalla", "foto", "visual"},
+    "memory": {"memoria", "recuerda", "recordar", "guarda", "guardar", "contexto"},
+    "orchestration": {
+        "agente", "agentes", "agent", "agents", "subagente", "subagentes",
+        "subagent", "subagents", "delega", "delegar", "delegación", "delegacion",
+        "delegate", "especialista", "especialistas", "specialist", "specialists",
+        "grupo", "equipo", "orquestación", "orquestacion",
+    },
+    "communication": {"grupo", "chat", "audio", "voz", "llamada", "live"},
+}
+
+
+def detect_textual_families(query: str) -> set[str]:
+    """Detecta familias mediante coincidencia léxica de términos (motor V1)."""
+    tokens = set(re.findall(r"[\wáéíóúüñ.-]+", query.casefold(), flags=re.UNICODE))
+    return {
+        family
+        for family, terms in _V1_FAMILY_TERMS.items()
+        if tokens & terms
+    }
+
 
 def _tool_terms(text: str) -> set[str]:
     """Normalize user and tool descriptions into synonym-expanded search terms."""
@@ -94,8 +122,8 @@ def normalize_tool_schema(tool: Any) -> dict[str, Any]:
     schema = tool.get_schema()
     parameters = schema.get("parameters", schema)
     normalized_schema = {
-        "name": schema.get("name", tool.name),
-        "description": schema.get("description", tool.description),
+        "name": schema.get("name") or tool.name,
+        "description": schema.get("description") or tool.description,
         "parameters": parameters,
     }
     required_capability = getattr(tool, "required_capability", None)

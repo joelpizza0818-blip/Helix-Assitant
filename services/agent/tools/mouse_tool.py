@@ -269,11 +269,15 @@ class MouseTool(BaseTool):
                 output=None,
                 error="Invalid mouse operation or parameters.",
             )
-        if not _PYAUTOGUI_AVAILABLE and not hasattr(pyautogui, "moveTo"):
+        if not _PYAUTOGUI_AVAILABLE:
             return ToolResult(
                 success=False,
                 output=None,
-                error="Mouse control is not available (pyautogui requires python3-tk on Linux).",
+                error=(
+                    "Mouse control is not available (pyautogui could not be "
+                    "imported). Use computer.runtime instead of simulating the "
+                    "pointer."
+                ),
             )
         operation = params["operation"]
         try:

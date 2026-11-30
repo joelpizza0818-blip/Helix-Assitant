@@ -454,6 +454,45 @@ class ProjectMemoryStore:
         self._sync_project_file_graph(project_id)
         return self.list_project_files(project_id)
 
+    def initialize_project(self, project_id: str, template: str) -> dict:
+        """Create an optional starter layout; ``blank`` leaves the project untouched."""
+        project = self._require_project(project_id)
+        templates = {
+            "blank": {},
+            "custom": {},
+            "python": {
+                "README.md": "# Python project\n\n## Run\n\n```text\npython main.py\n```\n",
+                "main.py": 'def main():\n    print("Hello from HELIX")\n\n\nif __name__ == "__main__":\n    main()\n',
+                "tests/test_main.py": "from main import main\n\n\ndef test_main():\n    assert callable(main)\n",
+                ".gitignore": "__pycache__/\n.venv/\n",
+            },
+            "node": {
+                "README.md": "# Node project\n\n## Run\n\n```text\nnpm start\n```\n",
+                "package.json": '{\n  "name": "helix-project",\n  "private": true,\n  "type": "module",\n  "scripts": { "start": "node src/index.js" }\n}\n',
+                "src/index.js": 'console.log("Hello from HELIX");\n',
+                ".gitignore": "node_modules/\n",
+            },
+            "web": {
+                "README.md": "# Web project\n\nOpen `index.html` in a browser.\n",
+                "index.html": '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>HELIX project</title></head><body><main><h1>Hello from HELIX</h1></main></body></html>\n',
+                "styles.css": "body { font-family: system-ui, sans-serif; margin: 3rem; }\n",
+                ".gitignore": ".DS_Store\n",
+            },
+        }
+        if template not in templates:
+            raise ValueError("Unknown project template. Choose blank, python, node or web.")
+        root = self._project_root(project)
+        created = []
+        for relative_path, content in templates[template].items():
+            destination = self._resolve_project_path(project, relative_path)
+            if destination.exists():
+                raise FileExistsError(f"Project entry already exists: {relative_path}")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(content, encoding="utf-8", newline="\n")
+            created.append(relative_path)
+        self._sync_project_file_graph(project_id)
+        return {"project_id": project_id, "template": template, "created": created, "root": str(root)}
+
     def import_project_files(
         self,
         project_id: str,

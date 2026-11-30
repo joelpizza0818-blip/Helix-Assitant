@@ -27,6 +27,19 @@ async def test_script_runner_python_execution():
 
 
 @pytest.mark.asyncio
+async def test_script_runner_can_persist_reusable_script(tmp_path):
+    destination = tmp_path / "scripts" / "hello.py"
+    result = await ScriptRunnerTool().execute({
+        "language": "python",
+        "code": "print('saved')",
+        "output_path": str(destination),
+    })
+    assert result.success is True
+    assert destination.read_text(encoding="utf-8") == "print('saved')"
+    assert result.output["output_path"] == str(destination.resolve())
+
+
+@pytest.mark.asyncio
 async def test_script_runner_failure_and_stderr():
     tool = ScriptRunnerTool()
     result = await tool.execute({
@@ -36,6 +49,7 @@ async def test_script_runner_failure_and_stderr():
     assert result.success is False
     assert result.output["exit_code"] == 1
     assert "Simulated error" in result.output["stderr"]
+    assert "Last stderr line: Simulated error" in result.error
     assert result.safe_to_retry is True
     assert result.allow_replan is True
 
@@ -214,16 +228,16 @@ def test_extract_thinking_and_clean_content():
     assert thinking is None
     assert content == "Simple answer"
 
-    # With <think> tag
+    # Legacy thinking tags are stripped and never exposed as private content.
     raw = "<think>Analyzing user intent and checking tools</think>Here is the final response."
     thinking, content = extract_thinking_and_content(raw)
-    assert thinking == "Analyzing user intent and checking tools"
+    assert thinking is None
     assert content == "Here is the final response."
 
     # With <thought> tag multiline
     raw_multi = "<thought>\nStep 1: Check windows\nStep 2: Run powershell\n</thought>\nDone."
     thinking_multi, content_multi = extract_thinking_and_content(raw_multi)
-    assert "Step 1: Check windows" in thinking_multi
+    assert thinking_multi is None
     assert content_multi == "Done."
 
 

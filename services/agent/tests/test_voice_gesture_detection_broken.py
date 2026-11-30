@@ -439,6 +439,11 @@ def test_preservation_4_capture_loop_no_mediapipe_logs_warning_no_exception():
     event_bus = _make_event_bus_stub()
     engine = GestureEngine(event_bus=event_bus)
     engine._loop = asyncio.new_event_loop()
+    # El engine publica landmarks con run_coroutine_threadsafe: si el loop no
+    # llega a ejecutarse, la coroutine queda sin await y pytest reporta un
+    # RuntimeWarning mucho después. Arrancamos el loop para cerrarlo limpio.
+    loop_thread = threading.Thread(target=engine._loop.run_forever, daemon=True)
+    loop_thread.start()
 
     # Simula que mediapipe no está disponible (lanza excepción en import)
     fake_cv2 = ModuleType("cv2")
@@ -508,6 +513,10 @@ def test_preservation_4_capture_loop_no_mediapipe_logs_warning_no_exception():
         "Se esperaba al menos un warning indicando que MediaPipe no está disponible. "
         f"Warnings recibidos: {warnings_logged}"
     )
+
+    engine._loop.call_soon_threadsafe(engine._loop.stop)
+    loop_thread.join(timeout=5)
+    engine._loop.close()
 
 
 # ---------------------------------------------------------------------------
@@ -725,13 +734,21 @@ def test_3_5_1_spec_hidden_imports():
             "PyInstaller no lo incluirá en el bundle."
         )
 
-    assert "collect_data_files('mediapipe')" in spec_text, (
-        "collect_data_files('mediapipe') no está en helix-agent.spec. "
-        "Los archivos de modelo .tflite de MediaPipe no se empaquetarán."
+    # collect_all incluye datos, binarios e imports ocultos, por lo que
+    # sustituye a collect_data_files sin dejar fuera los modelos .tflite.
+    assert (
+        "collect_data_files('mediapipe')" in spec_text
+        or "collect_all('mediapipe')" in spec_text
+    ), (
+        "Ni collect_data_files('mediapipe') ni collect_all('mediapipe') están en "
+        "helix-agent.spec. Los archivos de modelo .tflite no se empaquetarán."
     )
-    assert "collect_data_files('openwakeword')" in spec_text, (
-        "collect_data_files('openwakeword') no está en helix-agent.spec. "
-        "Los modelos ONNX de wake word no se empaquetarán."
+    assert (
+        "collect_data_files('openwakeword')" in spec_text
+        or "collect_all('openwakeword')" in spec_text
+    ), (
+        "Ni collect_data_files('openwakeword') ni collect_all('openwakeword') "
+        "están en helix-agent.spec. Los modelos ONNX no se empaquetarán."
     )
 
 

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import WebSocket from 'ws'
+import { hasAgentEventType } from './agent-message-guards'
 
 const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{20,64}$/
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{20,64}$/
@@ -250,6 +251,7 @@ export class MobileRelayClient {
   }
 
   sendAgentEvent(message: { type: string; payload: Record<string, unknown> }): void {
+    if (!hasAgentEventType(message)) return
     if (!this.connected || !this.socket) return
     if (message.type.startsWith('VOICE_')) {
       this.sendVoiceEvent(message)

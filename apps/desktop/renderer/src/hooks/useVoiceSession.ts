@@ -1,6 +1,8 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { useMicrophone } from './useMicrophone'
 
+let liveAudioGreetingShown = false
+
 export type VoiceState =
   | 'IDLE'
   | 'INITIALIZING'
@@ -25,6 +27,25 @@ export interface VoiceConfirmation {
   expiresInSeconds?: number
 }
 
+export interface VoiceQuestionOption {
+  key: string
+  label: string
+  freeText?: boolean
+}
+
+export interface VoiceQuestion {
+  id: string
+  question: string
+  options: VoiceQuestionOption[]
+}
+
+export type VoiceUtteranceKind =
+  | 'response'
+  | 'failure_report'
+  | 'question'
+  | 'cross_agent'
+  | 'task_update'
+
 export interface VoiceMessageItem {
   id: string
   role: 'user' | 'assistant'
@@ -32,6 +53,13 @@ export interface VoiceMessageItem {
   timestamp: string
   isSpoken?: boolean
   hadCode?: boolean
+  speakerId?: string
+  speakerName?: string
+  speakerColor?: string
+  speakerRole?: string
+  targetAgentId?: string
+  targetAgentName?: string
+  utteranceKind?: VoiceUtteranceKind
 }
 
 export interface UseVoiceSessionOptions {
@@ -51,24 +79,28 @@ export interface UseVoiceSessionReturn {
   transcript: string // current progressive or final transcript
   lastUserSpeech: string
   lastAssistantSpeech: string
+  activeSpeaker: { id: string; name: string; color: string; role?: string } | null
   messages: VoiceMessageItem[]
   pendingConfirmation: VoiceConfirmation | null
+  pendingQuestion: VoiceQuestion | null
   error: string | null
   startSession: (mode: 'live' | 'normal') => Promise<boolean>
   stopSession: () => Promise<void>
   toggleMute: () => void
   interrupt: () => void
   confirmAction: (decision: 'approve' | 'reject' | 'modify', instructions?: string) => Promise<void>
+  answerQuestion: (key: string, text?: string) => Promise<void>
 }
 
-// Convert Uint8Array PCM to Base64 efficiently
+// Convert Uint8Array PCM to Base64 efficiently in chunks
 function uint8ToBase64(bytes: Uint8Array): string {
-  let binary = ''
-  const len = bytes.byteLength
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(bytes[i])
+  const chunkSize = 8192
+  const parts: string[] = []
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength))
+    parts.push(String.fromCharCode(...slice))
   }
-  return btoa(binary)
+  return btoa(parts.join(''))
 }
 
 // Convert Base64 to ArrayBuffer for WAV decoding
@@ -95,6 +127,11 @@ function sendAudioChunk(sessionId: string, pcm16: Uint8Array): void {
   })
 }
 
+// Microphone chunks are normally ~128 ms. Requiring sustained, clearly voiced
+// activity prevents keyboard clicks, echo and short noises from cutting TTS.
+const BARGE_IN_MIN_FRAMES = 24 // about 3 seconds at 128 ms per frame
+const BARGE_IN_RMS_THRESHOLD = 0.14
+
 export function useVoiceSession(options: UseVoiceSessionOptions = {}): UseVoiceSessionReturn {
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [conversationId, setConversationId] = useState<string | null>(null)
@@ -103,8 +140,10 @@ export function useVoiceSession(options: UseVoiceSessionOptions = {}): UseVoiceS
   const [transcript, setTranscript] = useState('')
   const [lastUserSpeech, setLastUserSpeech] = useState('')
   const [lastAssistantSpeech, setLastAssistantSpeech] = useState('')
+  const [activeSpeaker, setActiveSpeaker] = useState<UseVoiceSessionReturn['activeSpeaker']>(null)
   const [messages, setMessages] = useState<VoiceMessageItem[]>([])
   const [pendingConfirmation, setPendingConfirmation] = useState<VoiceConfirmation | null>(null)
+  const [pendingQuestion, setPendingQuestion] = useState<VoiceQuestion | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [speakingLevel, setSpeakingLevel] = useState(0)
 
@@ -179,24 +218,45 @@ export function useVoiceSession(options: UseVoiceSessionOptions = {}): UseVoiceS
 
     const currentState = stateRef.current
 
-    if (
-      currentState === 'SPEAKING' ||
-      currentState === 'THINKING' ||
-      currentState === 'PROCESSING'
-    ) {
+    if (currentState === 'SPEAKING') {
+      // Keep listening while TTS plays, but require sustained voiced speech
+      // before allowing a voice barge-in. This filters echo, clicks and brief
+      // noises while preserving the beginning of a genuine interruption.
+      const buffered = bargeInAudioRef.current
+      buffered.push(pcm16)
+      if (buffered.length > BARGE_IN_MIN_FRAMES + 10) buffered.shift()
+      const volume = typeof rms === 'number' ? rms : 0
+      bargeInActivityFramesRef.current = volume >= BARGE_IN_RMS_THRESHOLD
+        ? bargeInActivityFramesRef.current + 1
+        : 0
+      if (bargeInActivityFramesRef.current < BARGE_IN_MIN_FRAMES) return
+
+      const audioToSend = [...buffered]
+      bargeInAudioRef.current = []
+      bargeInActivityFramesRef.current = 0
+      stopAllPlayback()
+      applyState('INTERRUPTED')
+      void window.helix.voiceSend({
+        type: 'VOICE_INTERRUPT',
+        payload: { session_id: currentSession },
+      })
+      audioToSend.forEach((chunk) => sendAudioChunk(currentSession, chunk))
+      return
+    }
+
+    if (currentState === 'THINKING' || currentState === 'PROCESSING') {
       const volume = typeof rms === 'number' ? rms : 0
       const buffered = bargeInAudioRef.current
       buffered.push(pcm16)
       if (buffered.length > 4) buffered.shift()
       bargeInActivityFramesRef.current =
-        volume >= 0.1 ? bargeInActivityFramesRef.current + 1 : 0
+        volume >= BARGE_IN_RMS_THRESHOLD ? bargeInActivityFramesRef.current + 1 : 0
       if (bargeInActivityFramesRef.current < 2) {
         return
       }
       const audioToSend = [...buffered]
       bargeInAudioRef.current = []
       bargeInActivityFramesRef.current = 0
-      if (currentState === 'SPEAKING') stopAllPlayback()
       applyState('INTERRUPTED')
       void window.helix.voiceSend({
         type: 'VOICE_INTERRUPT',
@@ -378,8 +438,10 @@ export function useVoiceSession(options: UseVoiceSessionOptions = {}): UseVoiceS
             micControls.setMuted(true)
           } else if (nextState === 'LISTENING' && !userMutedRef.current) {
             micControls.setMuted(false)
+            const bufferedAudio = [...bargeInAudioRef.current]
             bargeInAudioRef.current = []
             bargeInActivityFramesRef.current = 0
+            bufferedAudio.forEach((chunk) => sendAudioChunk(activeSessionId, chunk))
           }
           break
         }
@@ -412,8 +474,36 @@ export function useVoiceSession(options: UseVoiceSessionOptions = {}): UseVoiceS
           const rawText = (payload.text as string) || ''
           const speechText = (payload.speech_text as string) || rawText
           const hadCode = Boolean(payload.had_code)
+          const speakerId = typeof payload.agent_id === 'string' ? payload.agent_id : 'helix'
+          const speakerName = typeof payload.agent_name === 'string' ? payload.agent_name : 'HELIX'
+          const speakerColor = typeof payload.agent_color === 'string' ? payload.agent_color : '#ee6018'
+          const speakerRole = typeof payload.agent_role === 'string' ? payload.agent_role : undefined
+          const targetAgentId = typeof payload.target_agent_id === 'string' ? payload.target_agent_id : undefined
+          const targetAgentName = typeof payload.target_agent_name === 'string' ? payload.target_agent_name : undefined
+          const rawKind = typeof payload.utterance_kind === 'string' ? payload.utterance_kind : 'response'
+          const utteranceKind: VoiceUtteranceKind = (
+            rawKind === 'failure_report' ||
+            rawKind === 'question' ||
+            rawKind === 'cross_agent' ||
+            rawKind === 'task_update'
+          )
+            ? rawKind
+            : 'response'
+          setActiveSpeaker({ id: speakerId, name: speakerName, color: speakerColor, role: speakerRole })
 
           setLastAssistantSpeech(speechText || rawText)
+          if (typeof payload.question_id === 'string' && payload.question_id) {
+            const options = Array.isArray(payload.options) ? payload.options : []
+            setPendingQuestion({
+              id: payload.question_id,
+              question: String(payload.question || rawText),
+              options: options.map((option: any) => ({
+                key: String(option.key || ''),
+                label: String(option.label || ''),
+                freeText: Boolean(option.free_text),
+              })),
+            })
+          }
           setMessages((prev) => [
             ...prev,
             {
@@ -423,6 +513,13 @@ export function useVoiceSession(options: UseVoiceSessionOptions = {}): UseVoiceS
               timestamp: new Date().toISOString(),
               isSpoken: Boolean(speechText),
               hadCode,
+              speakerId,
+              speakerName,
+              speakerColor,
+              speakerRole,
+              targetAgentId,
+              targetAgentName,
+              utteranceKind,
             },
           ])
           optionsRef.current.onAssistantMessage?.(rawText, hadCode)
@@ -480,8 +577,23 @@ export function useVoiceSession(options: UseVoiceSessionOptions = {}): UseVoiceS
           break
         }
 
+        case 'USER_QUESTION': {
+          const options = Array.isArray(payload.options) ? payload.options : []
+          setPendingQuestion({
+            id: String(payload.id || ''),
+            question: String(payload.question || ''),
+            options: options.map((option: any) => ({
+              key: String(option.key || ''),
+              label: String(option.label || ''),
+              freeText: Boolean(option.free_text),
+            })),
+          })
+          break
+        }
+
         case 'VOICE_CONFIRMATION_RESOLVED': {
           setPendingConfirmation(null)
+          setPendingQuestion(null)
           break
         }
 
@@ -507,6 +619,13 @@ export function useVoiceSession(options: UseVoiceSessionOptions = {}): UseVoiceS
       unsubscribe()
     }
   }, [applyState, getAudioContext, maybeSignalPlaybackDone, processPlaybackQueue, stopAllPlayback])
+
+  useEffect(() => {
+    if (!window.helix?.onUserQuestionResolved) return
+    return window.helix.onUserQuestionResolved(() => {
+      setPendingQuestion(null)
+    })
+  }, [])
 
   // Release microphone and playback resources if the consuming surface unmounts.
   useEffect(() => {
@@ -579,10 +698,12 @@ export function useVoiceSession(options: UseVoiceSessionOptions = {}): UseVoiceS
             : 650,
           max_utterance_ms: 30000,
           tts_enabled: true,
-          opening_greeting: selectedMode === 'live',
+          opening_greeting: selectedMode === 'live' && !liveAudioGreetingShown,
           sample_rate: 16000,
         },
       })
+
+      if (selectedMode === 'live') liveAudioGreetingShown = true
 
       return true
     },
@@ -670,6 +791,16 @@ export function useVoiceSession(options: UseVoiceSessionOptions = {}): UseVoiceS
     [pendingConfirmation]
   )
 
+  const answerQuestion = useCallback(async (key: string, text = '') => {
+    const currentSession = sessionIdRef.current
+    if (!currentSession || !pendingQuestion || !window.helix?.voiceSend) return
+    await window.helix.voiceSend({
+      type: 'VOICE_QUESTION_ANSWER',
+      payload: { session_id: currentSession, request_id: pendingQuestion.id, key, text },
+    })
+    setPendingQuestion(null)
+  }, [pendingQuestion])
+
   // The visual audio level reflects mic level when listening, or TTS speaking
   // level while speaking.
   const combinedAudioLevel = state === 'SPEAKING' ? speakingLevel : microphoneLevel
@@ -682,16 +813,19 @@ export function useVoiceSession(options: UseVoiceSessionOptions = {}): UseVoiceS
     isActive: sessionId !== null && state !== 'CLOSED' && state !== 'IDLE',
     isMuted,
     audioLevel: combinedAudioLevel,
+    activeSpeaker,
     transcript,
     lastUserSpeech,
     lastAssistantSpeech,
     messages,
     pendingConfirmation,
+    pendingQuestion,
     error: error || microphoneError,
     startSession,
     stopSession,
     toggleMute,
     interrupt,
     confirmAction,
+    answerQuestion,
   }
 }

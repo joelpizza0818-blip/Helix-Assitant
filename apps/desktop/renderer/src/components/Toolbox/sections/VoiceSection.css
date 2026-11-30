@@ -262,3 +262,17 @@
   color: var(--color-fog, #8a8380);
   line-height: 1.35;
 }
+.voice-cache-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 14px 0;
+  padding: 11px 13px;
+  background: rgba(160, 202, 146, 0.07);
+  border: 1px solid rgba(160, 202, 146, 0.24);
+  border-radius: 8px;
+}
+.voice-cache-summary div { display: grid; gap: 3px; }
+.voice-cache-summary span { color: var(--color-mist, #c6c1be); font-size: 11px; }
+.voice-cache-summary__status { color: var(--color-pulse-green, #a0ca92) !important; font-weight: 700; letter-spacing: .08em; }

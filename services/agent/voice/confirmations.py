@@ -35,6 +35,10 @@ _ACTION_LABELS = {
         "run a command in the terminal",
         "ejecutar un comando en la terminal",
     ),
+    "computer.runtime": (
+        "control your desktop",
+        "controlar tu escritorio",
+    ),
     "computer.desktop_control": (
         "control your desktop",
         "controlar tu escritorio",

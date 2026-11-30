@@ -263,6 +263,18 @@ class WindowsAccessibility:
     # --- Acciones semánticas -------------------------------------------
     def perform(self, control: Any, request: ActionRequest) -> str:
         """Ejecuta la acción mediante patrones; devuelve el patrón usado."""
+        try:
+            return self._perform_pattern(control, request)
+        except PatternUnavailable:
+            raise
+        except Exception as error:
+            # _ctypes.COMError / OSError en patrones UIA (p. ej. DoDefaultAction
+            # sobre EditControl) indican que el patrón no es utilizable aquí.
+            raise PatternUnavailable(
+                f"El patrón UIA no pudo completar la acción: {type(error).__name__}: {error}"
+            ) from error
+
+    def _perform_pattern(self, control: Any, request: ActionRequest) -> str:
         module = self.module()
         action = request.kind
         if action in {ActionKind.CLICK, ActionKind.INVOKE, ActionKind.OPEN_MENU}:

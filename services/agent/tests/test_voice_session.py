@@ -12,6 +12,7 @@ from services.agent.voice.protocol import (
     VOICE_ASSISTANT_TEXT,
     VOICE_CONFIRMATION_REQUEST,
     VOICE_CONFIRMATION_TEXT,
+    VOICE_QUESTION_ANSWER,
     VOICE_INTERRUPTED,
     VOICE_RECORDING_START,
     VOICE_RECORDING_STOP,
@@ -191,7 +192,35 @@ def test_agent_response_with_code_never_reaches_tts():
     asyncio.run(run())
 
 
-def test_narrator_ignores_streaming_and_speaks_only_the_final_response():
+def test_live_question_is_narrated_and_click_answer_reaches_agent():
+    async def run():
+        session, bus, sent, _stt, _tts = make_session()
+        await session.start()
+        await session.on_user_question({
+            "id": "question-1",
+            "question": "¿Qué prefieres?",
+            "options": [
+                {"key": "a", "label": "Continuar", "free_text": False},
+                {"key": "b", "label": "Detener", "free_text": False},
+            ],
+        })
+        question_event = next(event for event in sent if event["type"] == VOICE_ASSISTANT_TEXT)
+        assert question_event["payload"]["options"][0]["label"] == "Continuar"
+        await session.handle_message(
+            VOICE_QUESTION_ANSWER,
+            {"key": "a", "text": "Continuar"},
+        )
+        assert ("USER_QUESTION_ANSWER", {
+            "request_id": "question-1",
+            "key": "a",
+            "text": "Continuar",
+        }) in bus.events
+        await session.close("test_done")
+
+    asyncio.run(run())
+
+
+def test_narrator_speaks_complete_user_visible_streaming_segments():
     async def run():
         session, bus, sent, _stt, tts = make_session()
         await session.start()
@@ -211,9 +240,9 @@ def test_narrator_ignores_streaming_and_speaks_only_the_final_response():
                 "delta": "First sentence. Second sentence.",
             }
         )
-        await asyncio.sleep(0)
-        assert tts.texts == []
-        assert not any(event["type"] == VOICE_AUDIO_SEGMENT for event in sent)
+        await wait_for(lambda: bool(tts.texts))
+        assert tts.texts == ["First sentence."]
+        assert all("Revisando" not in text for text in tts.texts)
 
         await session.on_orchestration_completed(
             {
@@ -229,7 +258,7 @@ def test_narrator_ignores_streaming_and_speaks_only_the_final_response():
         await wait_for(lambda: any(
             event["type"] == VOICE_SPEAKING_END for event in sent
         ))
-        assert tts.texts == ["First sentence. Second sentence."]
+        assert tts.texts == ["First sentence.", "Second sentence."]
         assert any(event["type"] == VOICE_ASSISTANT_TEXT for event in sent)
 
         await session.handle_message(
@@ -538,19 +567,21 @@ def test_barge_in_stops_playback_and_returns_to_listening():
     asyncio.run(run())
 
 
-def test_live_opening_greeting_uses_agent_without_fabricated_user_history():
+def test_live_opening_greeting_is_emitted_by_harness_without_agent_turn():
     async def run():
-        session, bus, _sent, _stt, _tts = make_session(opening_greeting=True)
+        session, bus, sent, _stt, _tts = make_session(opening_greeting=True)
         await session.start()
 
         user_events = [
             payload for event, payload in bus.events if event == "USER_TEXT"
         ]
-        assert len(user_events) == 1
-        assert user_events[0]["input_source"] == "voice"
-        assert user_events[0]["voice_greeting"] is True
+        assert user_events == []
         assert session.history == []
-        assert session.state is VoiceState.THINKING
+        assert any(
+            event["type"] == VOICE_ASSISTANT_TEXT
+            and event["payload"].get("harness_greeting") is True
+            for event in sent
+        )
         await session.close("test_done")
 
     asyncio.run(run())

@@ -19,6 +19,8 @@ import os
 import re
 import shutil
 import tempfile
+import urllib.request
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional, Protocol, runtime_checkable
 
@@ -333,6 +335,19 @@ class PiperTTS:
     def __init__(self, model_path: Optional[str] = None) -> None:
         self.binary = shutil.which("piper")
         self.model_path = model_path or os.environ.get("HELIX_PIPER_MODEL")
+        self.voice_dir = os.environ.get(
+            "HELIX_PIPER_VOICES_DIR",
+            str(Path.home() / ".helix" / "piper-voices"),
+        )
+        self.max_cached_voices = 6
+
+    _VOICE_MODELS = {
+        "harvey": "es/es_ES/davefx/medium/es_ES-davefx-medium",
+        "joel": "en/en_US/ryan/medium/en_US-ryan-medium",
+        "flowbot": "en/en_US/amy/low/en_US-amy-low",
+        "eliot": "fr/fr_FR/siwis/medium/fr_FR-siwis-medium",
+        "helix": "es/es_ES/carlfm/x_low/es_ES-carlfm-x_low",
+    }
 
     @property
     def name(self) -> str:
@@ -342,8 +357,7 @@ class PiperTTS:
     def available(self) -> bool:
         return bool(
             self.binary
-            and self.model_path
-            and os.path.isfile(self.model_path)
+            and ((self.model_path and os.path.isfile(self.model_path)) or self.voice_dir)
         )
 
     async def synthesize_wav(
@@ -352,20 +366,59 @@ class PiperTTS:
         filtered = filter_for_speech(text).text
         if not filtered:
             raise VoiceProviderError("There is no speakable text after code filtering.")
-        if not self.available:
+        model_path = await asyncio.to_thread(self._model_for_voice, voice_id)
+        if not self.binary or not model_path or not os.path.isfile(model_path):
             raise VoiceProviderError(
-                "Piper requires the piper binary and HELIX_PIPER_MODEL pointing to a local .onnx model."
+                "Piper requires the piper binary and a local .onnx model. Set HELIX_PIPER_MODEL "
+                "or HELIX_PIPER_VOICES_DIR for per-agent voices."
             )
-        return await asyncio.to_thread(self._synthesize_sync, filtered)
+        return await asyncio.to_thread(self._synthesize_sync, filtered, model_path)
 
-    def _synthesize_sync(self, text: str) -> bytes:
+    def _model_for_voice(self, voice_id: Optional[str]) -> Optional[str]:
+        key = voice_id.removeprefix("piper://") if voice_id else "helix"
+        model_key = self._VOICE_MODELS.get(key, key)
+        if self.voice_dir and model_key:
+            candidate = os.path.join(self.voice_dir, f"{model_key.replace('/', '__')}.onnx")
+            if not os.path.isfile(candidate):
+                try:
+                    candidate = self._download_voice(model_key, candidate)
+                except Exception as error:
+                    logger.warning("Could not download Piper voice %s: %s", key, error)
+                    candidate = None
+            if candidate and os.path.isfile(candidate):
+                self._trim_cache()
+                return candidate
+        return self.model_path
+
+    def _download_voice(self, model_key: str, destination: str) -> Optional[str]:
+        os.makedirs(self.voice_dir, exist_ok=True)
+        base = "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
+        model_url = f"{base}{model_key}.onnx"
+        config_url = f"{base}{model_key}.onnx.json"
+        temporary = f"{destination}.part"
+        urllib.request.urlretrieve(model_url, temporary)
+        os.replace(temporary, destination)
+        urllib.request.urlretrieve(config_url, f"{destination}.json")
+        return destination
+
+    def _trim_cache(self) -> None:
+        root = Path(self.voice_dir)
+        files = sorted(root.glob("*.onnx"), key=lambda item: item.stat().st_atime, reverse=True)
+        for stale in files[self.max_cached_voices:]:
+            try:
+                stale.unlink()
+                Path(f"{stale}.json").unlink(missing_ok=True)
+            except OSError:
+                logger.debug("Could not evict cached Piper voice %s", stale)
+
+    def _synthesize_sync(self, text: str, model_path: str) -> bytes:
         import subprocess
 
         path = _new_temp_wav_path()
         result = _TempWavResult(path)
         try:
             completed = subprocess.run(
-                [self.binary, "--model", self.model_path, "--output_file", path],
+                [self.binary, "--model", model_path, "--output_file", path],
                 input=text,
                 capture_output=True,
                 text=True,
@@ -543,8 +596,19 @@ class TTSRouter:
                 return await self._edge.synthesize_wav(text, effective_voice)
             except VoiceProviderError as edge_err:
                 logger.warning("EdgeTTS failed for %s, falling back: %s", effective_voice, edge_err)
-        # Local first (SAPI, Piper, espeak, pyttsx3)
-        provider = self.available_provider()
+        # A profile voice such as ``piper://harvey`` must reach Piper before
+        # the generic Windows voice. Otherwise collaborative turns all sound
+        # like the default SAPI voice even though they carry a voice id.
+        providers = self._local_providers
+        if effective_voice and effective_voice.startswith("piper://"):
+            providers = sorted(
+                providers,
+                key=lambda item: 0 if getattr(item, "name", "") == "piper" else 1,
+            )
+        provider = next(
+            (item for item in providers if getattr(item, "available", True)),
+            None,
+        )
         if provider is not None:
             local_voice = None if self._is_edge_voice(effective_voice) else effective_voice
             return await provider.synthesize_wav(text, local_voice)

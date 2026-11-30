@@ -41,6 +41,7 @@ class TaskLifecycleMixin:
                 return {"status": "cancelled", "task_id": task_id}
             getter = getattr(self.task_manager, "get_task", None)
             existing_task = await getter(task_id) if getter is not None else None
+            resume_dispatch = context.get("input_source") == "resume"
             if existing_task is not None and existing_task.status in {
                 TaskStatus.RUNNING,
                 TaskStatus.WAITING_CONFIRMATION,
@@ -48,7 +49,7 @@ class TaskLifecycleMixin:
                 TaskStatus.COMPLETED,
                 TaskStatus.FAILED,
                 TaskStatus.CANCELLED,
-            }:
+            } and not (resume_dispatch and existing_task.status == TaskStatus.RUNNING):
                 logger.warning(
                     "Rejected duplicate execution for task %s in state %s.",
                     task_id,

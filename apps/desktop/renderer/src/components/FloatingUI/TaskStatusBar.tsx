@@ -12,6 +12,8 @@ interface Props {
   runningTasks?: TaskDefinition[]
   expanded?: boolean
   onClick: () => void
+  onResume?: () => void
+  onCancel?: () => void
 }
 
 export default function TaskStatusBar({
@@ -22,6 +24,8 @@ export default function TaskStatusBar({
   runningTasks = [],
   expanded = false,
   onClick,
+  onResume,
+  onCancel,
 }: Props) {
   const summary = activeTask ? getExecutionSummary(activeTask) : null
   const input = safeInputSummary(summary?.model_input)
@@ -53,6 +57,17 @@ export default function TaskStatusBar({
         )}
         <span className={`task-status-bar__arrow ${expanded ? 'task-status-bar__arrow--expanded' : ''}`}>›</span>
       </button>
+
+      {activeTask?.status === 'paused' && (
+        <div className="task-status-summary__actions" role="group" aria-label="Paused task actions">
+          <button type="button" className="task-status-summary__resume" onClick={onResume}>
+            Resume
+          </button>
+          <button type="button" className="task-status-summary__decline" onClick={onCancel}>
+            Decline
+          </button>
+        </div>
+      )}
 
       {expanded && (activeTask || subagents.length > 0) && (
         <div className="task-status-summary" id="running-task-summary" role="region" aria-label="Safe running task summary">

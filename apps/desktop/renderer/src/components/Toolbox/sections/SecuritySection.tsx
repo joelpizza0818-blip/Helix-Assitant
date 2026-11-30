@@ -1,10 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react'
-import type {
-  ComputerUseStatus,
-  DockerDesktopProgress,
-  HelixSettings,
-} from '../../../types/global'
-import { getUserFacingError } from '../../../lib/userError'
+import React, { useEffect, useState } from 'react'
+import type { HelixSettings } from '../../../types/global'
 import '../Toolbox.css'
 
 interface Props {
@@ -21,126 +16,50 @@ const PERMISSION_LEVELS = [
   { level: 'CRITICAL', desc: 'Delete files/directories, kill processes, format/destructive commands', defaultReq: 'Mandatory Explicit Confirmation' }
 ]
 
-function progressLabel(progress: DockerDesktopProgress | null): string {
-  return progress?.message ?? 'Preparing the Docker desktop…'
-}
-
 export default function SecuritySection({ settings, onSave }: Props) {
   const [newPath, setNewPath] = useState('')
   const [newApp, setNewApp] = useState('')
-  const [computerUseStatus, setComputerUseStatus] = useState<ComputerUseStatus | null>(null)
-  const [computerUseError, setComputerUseError] = useState<string | null>(null)
-  const [computerUseProgress, setComputerUseProgress] = useState<DockerDesktopProgress | null>(null)
-  const [isRefreshingComputerUse, setIsRefreshingComputerUse] = useState(false)
-  const [isChangingComputerUse, setIsChangingComputerUse] = useState(false)
+  const [elevationStatus, setElevationStatus] = useState<{
+    platform: string
+    isElevated: boolean
+    canElevate: boolean
+  } | null>(null)
+  const [elevating, setElevating] = useState(false)
+  const [elevationFeedback, setElevationFeedback] = useState<string | null>(null)
 
-  const refreshComputerUse = useCallback(async () => {
-    setIsRefreshingComputerUse(true)
-    setComputerUseError(null)
-    try {
-      setComputerUseStatus(await window.helix.getComputerUseStatus())
-    } catch (error) {
-      setComputerUseError(getUserFacingError(
-        error,
-        'Could not check Computer Use. Try again in a moment.',
-      ))
-    } finally {
-      setIsRefreshingComputerUse(false)
+  useEffect(() => {
+    let active = true
+    window.helix?.getElevationStatus?.()
+      .then((status) => {
+        if (active) setElevationStatus(status)
+      })
+      .catch(() => {
+        if (active) setElevationStatus(null)
+      })
+    return () => {
+      active = false
     }
   }, [])
 
-  const startComputerUseSetup = useCallback(async () => {
-    setComputerUseError(null)
-    setComputerUseProgress(null)
+  const handleRelaunchElevated = async () => {
+    if (!window.helix?.relaunchElevated) return
+    setElevating(true)
+    setElevationFeedback(null)
     try {
-      await window.helix.startComputerUseSetup()
-      await refreshComputerUse()
-    } catch (error) {
-      setComputerUseError(getUserFacingError(
-        error,
-        'Could not prepare the private desktop. Try again in a moment.',
-      ))
-    }
-  }, [refreshComputerUse])
-
-  const choosePrivateDesktop = async () => {
-    if (isChangingComputerUse) return
-    setIsChangingComputerUse(true)
-    setComputerUseError(null)
-    try {
-      await onSave({
-        computer_use_mode: 'isolated',
-        computer_use_host_consent: false,
-      })
-      await startComputerUseSetup()
-    } catch (error) {
-      setComputerUseError(getUserFacingError(
-        error,
-        'Could not switch to the private desktop. Try again in a moment.',
-      ))
-    } finally {
-      setIsChangingComputerUse(false)
-    }
-  }
-
-  const chooseWindowsDesktop = async () => {
-    if (isChangingComputerUse) return
-    setIsChangingComputerUse(true)
-    setComputerUseError(null)
-    try {
-      if (computerUseStatus?.hostConsent) {
-        await onSave({ computer_use_mode: 'host' })
-      } else {
-        const consent = await window.helix.requestHostDesktopConsent()
-        if (!consent.accepted) return
-        await onSave({
-          computer_use_mode: 'host',
-          computer_use_host_consent: true,
-        })
-      }
-      await refreshComputerUse()
-    } catch (error) {
-      setComputerUseError(getUserFacingError(
-        error,
-        'Could not change Computer Use. Try again in a moment.',
-      ))
-    } finally {
-      setIsChangingComputerUse(false)
-    }
-  }
-
-  useEffect(() => {
-    const unsubscribeProgress = window.helix.onDockerDesktopProgress((progress) => {
-      setComputerUseProgress(progress)
-      void refreshComputerUse()
-    })
-    void refreshComputerUse()
-    return unsubscribeProgress
-  }, [refreshComputerUse])
-
-  useEffect(() => {
-    if (!computerUseStatus?.preparing) return
-    const timer = window.setInterval(() => {
-      void refreshComputerUse()
-    }, 5000)
-    return () => window.clearInterval(timer)
-  }, [computerUseStatus?.preparing, refreshComputerUse])
-
-  const effectiveMode = computerUseStatus?.mode ?? settings.computer_use_mode ?? 'auto'
-  const hostSelected = effectiveMode === 'host'
-    || (effectiveMode === 'auto' && computerUseStatus?.hostConsent === true)
-  const privateDesktopSelected = !hostSelected
-  const privateDesktopAvailable = computerUseStatus?.isolatedSupported === true
-  const privateDesktopPreparing = computerUseStatus?.preparing === true
-  const privateDesktopReady = computerUseStatus?.isolatedReady === true
-  const activeProgress = computerUseProgress ?? (
-    computerUseStatus?.progressPhase
-      ? {
-          phase: computerUseStatus.progressPhase,
-          message: 'Preparing the Docker desktop…',
+      const res = await window.helix.relaunchElevated()
+      if (!res.ok) {
+        if (res.cancelled) {
+          setElevationFeedback('Relanzamiento cancelado.')
+        } else if (res.error) {
+          setElevationFeedback(res.error)
         }
-      : null
-  )
+      }
+    } catch (error) {
+      setElevationFeedback(error instanceof Error ? error.message : 'No se pudo relanzar como Administrador.')
+    } finally {
+      setElevating(false)
+    }
+  }
 
   const handleAddPath = () => {
     if (!newPath.trim()) return
@@ -173,143 +92,36 @@ export default function SecuritySection({ settings, onSave }: Props) {
         HELIX enforces strict privilege separation. The AI model never receives unfettered system access; all actions traverse the policy engine and permission manager.
       </p>
 
-      <div className="toolbox-card">
-        <div className="toolbox-card__header">
-          <span className="toolbox-card__title">Computer Use</span>
-          <button
-            type="button"
-            className="validate-btn"
-            disabled={isRefreshingComputerUse}
-            onClick={() => void refreshComputerUse()}
-          >
-            {isRefreshingComputerUse ? 'Checking…' : 'Refresh'}
-          </button>
-        </div>
-        <p className="text-xs text-muted" style={{ marginBottom: 12 }}>
-          Choose where HELIX can work when you ask it to use a computer. The isolated desktop runs Debian Stable with XFCE in a Docker container; it has its own persistent home folder and does not share Windows files.
-        </p>
-        <div
-          role="radiogroup"
-          aria-label="Computer Use desktop"
-          style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
-        >
-          <label
-            style={{
-              display: 'flex',
-              gap: 10,
-              alignItems: 'flex-start',
-              padding: '10px 12px',
-              background: 'var(--canvas)',
-              borderRadius: 'var(--radius-btn)',
-              border: '1px solid var(--border)',
-            }}
-          >
-            <input
-              type="radio"
-              name="computer-use-mode"
-              checked={hostSelected}
-              disabled={isChangingComputerUse}
-              onChange={() => void chooseWindowsDesktop()}
-              style={{ marginTop: 3 }}
-            />
-            <span>
-              <span className="text-sm weight-medium text-bone">This Windows desktop</span>
-              <span className="cap-badge" style={{ marginLeft: 8, fontSize: 10 }}>Requires permission</span>
-              <p className="text-xs text-muted" style={{ marginTop: 4 }}>
-                HELIX sees the screen and works in VS Code, browsers, and any open app with a separate virtual cursor. Your own mouse stays in place unless an app blocks accessibility; that physical fallback is covered by one-time permission and the pointer is restored afterward.
-              </p>
+      {elevationStatus && (
+        <div className="toolbox-card">
+          <div className="toolbox-card__header">
+            <span className="toolbox-card__title">System Privileges (UAC)</span>
+            <span className="text-xs text-muted">
+              {elevationStatus.isElevated ? 'Administrador' : 'Estándar'}
             </span>
-          </label>
-          <label
-            style={{
-              display: 'flex',
-              gap: 10,
-              alignItems: 'flex-start',
-              padding: '10px 12px',
-              background: 'var(--canvas)',
-              borderRadius: 'var(--radius-btn)',
-              border: '1px solid var(--border)',
-              opacity: privateDesktopAvailable ? 1 : 0.6,
-            }}
-          >
-            <input
-              type="radio"
-              name="computer-use-mode"
-              checked={privateDesktopSelected && privateDesktopAvailable}
-              disabled={!privateDesktopAvailable || isChangingComputerUse}
-              onChange={() => void choosePrivateDesktop()}
-              style={{ marginTop: 3 }}
-            />
-            <span>
-              <span className="text-sm weight-medium text-bone">Private desktop</span>
-              <span className="cap-badge" style={{ marginLeft: 8, fontSize: 10 }}>Default without host permission</span>
-              <p className="text-xs text-muted" style={{ marginTop: 4 }}>
-                {privateDesktopAvailable
-                  ? 'An isolated Debian XFCE desktop in Docker. Its screen is shown in the desktop preview, and it cannot see your Windows apps or files.'
-                  : 'Not available on this PC.'}
-              </p>
-            </span>
-          </label>
-        </div>
-
-        <div aria-live="polite" style={{ marginTop: 12 }}>
-          {!computerUseStatus && isRefreshingComputerUse && (
-            <p className="text-xs text-muted">Checking what this PC supports…</p>
+          </div>
+          <p className="text-xs text-muted" style={{ marginBottom: 12 }}>
+            {elevationStatus.isElevated
+              ? 'HELIX Desktop se está ejecutando con permisos elevados de Administrador.'
+              : 'HELIX Desktop se ejecuta con permisos estándar. Si una tarea de archivos, sistema o Computer Use requiere privilegios elevados, puedes confirmarlos por acción o relanzar HELIX como Administrador.'}
+          </p>
+          {elevationStatus.canElevate && !elevationStatus.isElevated && (
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={elevating}
+              onClick={handleRelaunchElevated}
+            >
+              {elevating ? 'Solicitando elevación...' : 'Relanzar como Administrador'}
+            </button>
           )}
-          {privateDesktopPreparing && (
-            <>
-              <p className="text-sm" style={{ color: 'var(--orange)' }}>
-                {progressLabel(activeProgress)}
-              </p>
-              <p className="text-xs text-muted">
-                The first setup builds the Debian desktop image and downloads its packages. It may take several minutes.
-              </p>
-            </>
-          )}
-          {!privateDesktopPreparing && privateDesktopReady && privateDesktopSelected && (
-            <p className="text-sm" style={{ color: 'var(--green)' }}>
-              Your private desktop is ready.
-            </p>
-          )}
-          {!privateDesktopPreparing && !privateDesktopReady && privateDesktopAvailable && privateDesktopSelected && (
-            <p className="text-xs text-muted">
-              Your private desktop is not ready yet.
-            </p>
-          )}
-          {!privateDesktopAvailable && privateDesktopSelected && (
-            <p className="text-xs" style={{ color: 'var(--orange)' }}>
-              Start Docker Desktop’s Linux container engine, then retry setup. You can also use this Windows desktop after granting consent.
-            </p>
-          )}
-          {hostSelected && (
-            <p className="text-xs text-muted">
-              HELIX works on this Windows desktop only when you ask it to. Its virtual cursor is separate from yours, and accessibility actions do not move your physical pointer.
+          {elevationFeedback && (
+            <p className="text-xs text-muted" style={{ marginTop: 8 }}>
+              {elevationFeedback}
             </p>
           )}
         </div>
-
-        {computerUseError && (
-          <p className="text-xs" role="alert" style={{ color: 'var(--red)', marginTop: 8 }}>
-            {computerUseError}
-          </p>
-        )}
-        {!computerUseError && computerUseStatus?.lastError && (
-          <p className="text-xs" role="alert" style={{ color: 'var(--red)', marginTop: 8 }}>
-            {computerUseStatus.lastError}
-          </p>
-        )}
-        {!privateDesktopPreparing && privateDesktopAvailable && !privateDesktopReady && effectiveMode !== 'host' && (
-          <button
-            type="button"
-            className="validate-btn"
-            disabled={isChangingComputerUse}
-            onClick={() => void startComputerUseSetup()}
-            style={{ marginTop: 10 }}
-          >
-            {computerUseStatus?.installationComplete ? 'Start private desktop' : 'Set up Docker desktop'}
-          </button>
-        )}
-      </div>
+      )}
 
       <div className="toolbox-card">
         <div className="toolbox-card__header">

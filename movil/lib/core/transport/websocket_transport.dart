@@ -31,6 +31,7 @@ class WebSocketHelixTransport implements HelixTransport {
   final _states = StreamController<TransportState>.broadcast();
   WebSocketChannel? _channel;
   Timer? _reconnectTimer;
+  Timer? _keepaliveTimer;
   bool _closed = false;
   int _reconnectAttempt = 0;
   DateTime? _connectedSince;
@@ -74,6 +75,7 @@ class WebSocketHelixTransport implements HelixTransport {
     }
     _connectedSince = DateTime.now();
     _states.add(TransportState.connected);
+    _startKeepalive(channel);
     channel.stream.listen(
       (value) {
         try {
@@ -84,14 +86,36 @@ class WebSocketHelixTransport implements HelixTransport {
         }
       },
       onError: (Object error, StackTrace stackTrace) {
+        _stopKeepalive();
         _messages.addError(error, stackTrace);
         _scheduleReconnect();
       },
       onDone: () {
+        _stopKeepalive();
         if (identical(_channel, channel)) _channel = null;
         if (!_closed) _scheduleReconnect();
       },
     );
+  }
+
+  void _startKeepalive(WebSocketChannel channel) {
+    _stopKeepalive();
+    _keepaliveTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (_closed || !identical(_channel, channel)) {
+        _stopKeepalive();
+        return;
+      }
+      try {
+        channel.sink.add(const HelixMessage(type: 'PING').toJson());
+      } on Object {
+        _stopKeepalive();
+      }
+    });
+  }
+
+  void _stopKeepalive() {
+    _keepaliveTimer?.cancel();
+    _keepaliveTimer = null;
   }
 
   void _scheduleReconnect() {
@@ -141,6 +165,7 @@ class WebSocketHelixTransport implements HelixTransport {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _stopKeepalive();
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _states.add(TransportState.disconnected);

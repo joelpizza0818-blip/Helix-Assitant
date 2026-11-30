@@ -225,6 +225,12 @@ class HelixSession {
   /// SSH forwards raw `VOICE_*` types to the agent. Relay mode wraps them in a
   /// `VOICE_MESSAGE` envelope so the Worker can validate and route the voice
   /// traffic without forwarding arbitrary WebSocket message types.
+  Future<void> answerQuestion(String questionId, String answer) =>
+      transport.send(HelixMessage(
+        type: 'ANSWER_USER_QUESTION',
+        payload: {'question_id': questionId, 'answer': answer},
+      ));
+
   Future<void> sendVoiceMessage(
     String voiceType,
     Map<String, dynamic> payload,

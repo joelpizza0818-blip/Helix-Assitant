@@ -5,9 +5,11 @@ from types import SimpleNamespace
 from typing import Any
 
 try:
+    from services.agent.core.agent_handoff import build_handoff_brief, handoff_messages
     from services.agent.core.planner import Plan, PlanStep
     from services.agent.core.task_manager import TaskStatus, _safe_text
 except ImportError:
+    from core.agent_handoff import build_handoff_brief, handoff_messages
     from core.planner import Plan, PlanStep
     from core.task_manager import TaskStatus, _safe_text
 
@@ -213,15 +215,33 @@ class WorkflowRecoveryMixin:
         if self.agent_manager is None:
             raise RuntimeError("Subagent execution is unavailable.")
         task = config.get("task", "").replace("{{input}}", task_description)
+        # Consecutive workflow agents must see the original request and what
+        # earlier agents produced. Without this brief each step starts blind
+        # and only the first agent's work is useful.
+        child_context = {
+            "workflow_input": task_description,
+            "workflow_outputs": step_outputs,
+            "conversation_id": conversation_id,
+        }
+        try:
+            brief = build_handoff_brief(
+                self.agent_manager,
+                parent_id=task_id,
+                conversation_id=conversation_id,
+                task=task,
+                workflow_outputs=step_outputs,
+                goal=task_description,
+            )
+            if brief:
+                child_context["handoff_brief"] = brief
+                child_context["messages"] = handoff_messages(brief)
+        except Exception:
+            pass
         handle = await self.agent_manager.delegate_task(
             task=task,
             role=config.get("role", "main"),
             parent_id=task_id,
-            context={
-                "workflow_input": task_description,
-                "workflow_outputs": step_outputs,
-                "conversation_id": conversation_id,
-            },
+            context=child_context,
             profile_id=config.get("profile_id"),
         )
         result = await handle

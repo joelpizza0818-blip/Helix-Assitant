@@ -8,6 +8,7 @@ componente nativo que este proyecto no tiene; queda documentado como objetivo.
 
 from __future__ import annotations
 
+import ctypes
 import logging
 from typing import Any
 
@@ -28,11 +29,37 @@ _PROTECTED_PROCESSES = {
 }
 
 
+_DPI_INITIALIZED = False
+
+
+def ensure_dpi_aware() -> None:
+    """Fija DPI awareness antes de consultar GetWindowRect o mss."""
+    global _DPI_INITIALIZED
+    if _DPI_INITIALIZED:
+        return
+    _DPI_INITIALIZED = True
+    try:
+        user32 = ctypes.windll.user32
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        if hasattr(user32, "SetProcessDpiAwarenessContext"):
+            if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+                return
+        if hasattr(ctypes.windll, "shcore"):
+            # PROCESS_PER_MONITOR_DPI_AWARE = 2
+            if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:
+                return
+        if hasattr(user32, "SetProcessDPIAware"):
+            user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
 class WindowsScreen:
     """Enumeración, geometría y captura de ventanas Windows."""
 
     def __init__(self, screen_engine: Any | None = None) -> None:
         self._screen_engine = screen_engine
+        ensure_dpi_aware()
 
     # --- Dependencias --------------------------------------------------
     def _engine(self) -> Any:
@@ -175,7 +202,31 @@ class WindowsScreen:
                 region_hashes=region_hashes(image),
             )
 
-        image = self._engine().capture_full()
+        method = "mss"
+        try:
+            image = self._engine().capture_full()
+        except Exception as error:
+            logger.warning("capture_full() falló (%s); intentando fallback GDI/primer plano.", error)
+            image = None
+            gdi_fn = getattr(self._engine(), "_capture_desktop_gdi", None)
+            if callable(gdi_fn):
+                try:
+                    image = gdi_fn()
+                    method = "gdi_no_captureblt"
+                except Exception as gdi_error:
+                    logger.debug("Fallback GDI en WindowsScreen falló: %s", gdi_error)
+            if image is None:
+                try:
+                    win32gui, _ = self._win32()
+                    fg_hwnd = int(win32gui.GetForegroundWindow() or 0)
+                    if fg_hwnd > 0:
+                        return self.capture(window_id=f"{_WINDOW_PREFIX}{fg_hwnd}")
+                except Exception as fg_error:
+                    logger.debug("Fallback de ventana en primer plano falló: %s", fg_error)
+                raise BackendUnavailable(
+                    f"No se pudo capturar el monitor ni la ventana en primer plano: {error}"
+                ) from error
+
         width, height = image_size(image)
         monitors = self.monitors()
         primary = next((item for item in monitors if item.is_primary), None)
@@ -187,7 +238,7 @@ class WindowsScreen:
             height=height,
             bounds=bounds,
             target="monitor",
-            method="mss",
+            method=method,
             digest=image_digest(image),
             region_hashes=region_hashes(image),
         )
@@ -212,6 +263,7 @@ class WindowsScreen:
                 left, top, right, bottom = info["Monitor"]
                 work = info.get("Work") or info["Monitor"]
                 flags = int(info.get("Flags", 0))
+                scale = _monitor_scale(monitor_handle)
                 result.append(
                     MonitorInfo(
                         index=index,
@@ -221,13 +273,33 @@ class WindowsScreen:
                         work_area=Rect(
                             work[0], work[1], work[2] - work[0], work[3] - work[1]
                         ),
-                        scale=1.0,
+                        scale=scale,
                         is_primary=bool(flags & 1),
                     )
                 )
             except Exception:
                 continue
         return result
+
+
+def _monitor_scale(monitor_handle: object) -> float:
+    try:
+        dpi_x = ctypes.c_uint()
+        dpi_y = ctypes.c_uint()
+        res = ctypes.windll.shcore.GetDpiForMonitor(
+            int(monitor_handle), 0, ctypes.byref(dpi_x), ctypes.byref(dpi_y)
+        )
+        if int(res) == 0 and dpi_x.value > 0:
+            return round(float(dpi_x.value) / 96.0, 4)
+    except Exception:
+        pass
+    try:
+        dpi = int(ctypes.windll.user32.GetDpiForSystem())
+        if dpi > 0:
+            return round(float(dpi) / 96.0, 4)
+    except Exception:
+        pass
+    return 1.0
 
 
 def parse_window_id(window_id: str) -> int:

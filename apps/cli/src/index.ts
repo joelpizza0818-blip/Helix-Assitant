@@ -78,7 +78,7 @@ program
   .description('HELIX - Interactive Terminal CLI for Windows AI Desktop Agent')
   .version(packageJson.version)
   .option('-u, --ws-url <url>', 'URL del servidor WebSocket del agente', getWsUrl())
-  .option('-t, --token <token>', 'Token de autenticación WebSocket de HELIX', getWsToken())
+  .option('-t, --token <token>', 'Token de autenticación WebSocket de HELIX')
   .option('--plain', 'Desactivar formato enriquecido de Markdown y mostrar texto plano sin asteriscos')
   .action(async (options) => {
     // Default action: start interactive chat REPL

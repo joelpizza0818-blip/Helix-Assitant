@@ -10,7 +10,6 @@ export interface HelixStoragePaths {
   models: string
   binaries: string
   agent: string
-  computerHome: string
 }
 
 export function resolveHelixStoragePaths(
@@ -30,7 +29,6 @@ export function resolveHelixStoragePaths(
     models: path.join(root, 'models'),
     binaries: path.join(root, 'bin'),
     agent: path.join(root, 'agent'),
-    computerHome: path.join(root, 'computer-home'),
   }
 }
 

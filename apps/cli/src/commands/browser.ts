@@ -13,10 +13,14 @@ export async function handleBrowserCommand(
 
   if (subCommand === 'open' && targetUrl) {
     console.log(CYAN(`\n  Solicitando al agente abrir en navegador: ${targetUrl}...`));
-    client.sendUserText(
+    const sent = client.sendUserText(
       `Por favor abre la siguiente URL en el navegador: ${targetUrl}`,
       `cli_browser_${Date.now()}`
     );
+    if (!sent) {
+      console.log(RED('  ✖ No se pudo enviar la solicitud. Comprueba la conexión con HELIX e inténtalo de nuevo.\n'));
+      return;
+    }
     console.log(GREEN(`  ✔ Comando enviado al agente.\n`));
     return;
   }

@@ -63,6 +63,41 @@ def test_legacy_headless_setting_is_migrated_to_visible_browser(request_handler)
     assert settings["browser_headless"] is False
 
 
+def test_legacy_isolated_browser_target_migrates_to_main(request_handler):
+    request_handler.settings_path.write_text(
+        json.dumps({"browser_target": "isolated"}),
+        encoding="utf-8",
+    )
+
+    settings = request_handler.get_settings()
+
+    assert settings["browser_target"] == "main"
+    assert "_browser_target_migrated" not in settings
+    assert desktop_bridge_module.os.environ["HELIX_BROWSER_CONTROL_MODE"] == "extension"
+
+
+def test_browser_target_defaults_to_main(request_handler):
+    settings = request_handler.get_settings()
+
+    assert settings["browser_target"] == "main"
+    assert desktop_bridge_module.os.environ["HELIX_BROWSER_CONTROL_MODE"] == "extension"
+
+
+def test_migrated_browser_target_preserves_explicit_isolated_choice(request_handler):
+    request_handler.settings_path.write_text(
+        json.dumps({
+            "browser_target": "isolated",
+            "_browser_target_migrated": True,
+        }),
+        encoding="utf-8",
+    )
+
+    settings = request_handler.get_settings()
+
+    assert settings["browser_target"] == "isolated"
+    assert desktop_bridge_module.os.environ["HELIX_BROWSER_CONTROL_MODE"] == "playwright"
+
+
 def test_developer_mode_is_disabled_by_default_and_requires_a_boolean(request_handler):
     settings = request_handler.get_settings()
 
@@ -302,6 +337,20 @@ async def test_complex_workflow_setting_is_opt_in_and_updates_runtime(request_ha
     assert json.loads(request_handler.settings_path.read_text(encoding="utf-8"))[
         "complex_workflows_enabled"
     ] is True
+
+
+@pytest.mark.asyncio
+async def test_saving_explicit_isolated_browser_target_persists_migration_marker(
+    request_handler,
+):
+    saved = await request_handler._save_settings({"browser_target": "isolated"})
+
+    assert saved["browser_target"] == "isolated"
+    assert "_browser_target_migrated" not in saved
+    persisted = json.loads(request_handler.settings_path.read_text(encoding="utf-8"))
+    assert persisted["browser_target"] == "isolated"
+    assert persisted["_browser_target_migrated"] is True
+    assert request_handler.get_settings()["browser_target"] == "isolated"
 
 
 @pytest.mark.asyncio
@@ -555,8 +604,14 @@ async def test_custom_skill_can_be_created_listed_and_deleted(request_handler):
 
 
 @pytest.mark.asyncio
-async def test_browser_page_update_is_available_to_agent_tools(request_handler):
+async def test_browser_page_update_is_available_to_agent_tools(request_handler, monkeypatch):
     clear_current_page()
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_id", "42")
+    monkeypatch.setattr(
+        browser_control_module,
+        "_active_extension_session_url",
+        "https://example.com/previous",
+    )
     page = {
         "title": "Search results",
         "url": "https://example.com/search",
@@ -572,6 +627,7 @@ async def test_browser_page_update_is_available_to_agent_tools(request_handler):
     })
 
     assert get_current_page() == page
+    assert browser_control_module._active_extension_session_url == page["url"]
     await request_handler.dispatch({
         "type": "BROWSER_PAGE_CLEAR",
         "payload": {},

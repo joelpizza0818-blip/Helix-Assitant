@@ -26,6 +26,17 @@ async def test_configuring_application_memory_preserves_session_memory():
     assert conversation.id in memory.memories
     assert "preferred_language" in memory.memories
 
+
+@pytest.mark.asyncio
+async def test_local_memory_survives_manager_restart(tmp_path):
+    storage_path = tmp_path / "conversation_memory.json"
+    memory = MemoryManager(storage_path=storage_path)
+    await memory.store("HELIX persistence check", MemoryType.CONVERSATION)
+
+    restored = MemoryManager(storage_path=storage_path)
+
+    assert any(entry.content == "HELIX persistence check" for entry in restored.memories.values())
+
 @pytest.mark.asyncio
 async def test_clear_conversation_memory_preserves_application_and_long_term_memory():
     memory = MemoryManager()

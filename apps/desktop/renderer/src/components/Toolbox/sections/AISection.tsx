@@ -3,12 +3,27 @@ import type {
   HelixSettings,
   KeyHealth,
   KeySlot,
+  KeylessProviderStatusMap,
   LlamaServerStatus,
   ModelDefinition,
   ProviderID,
   ProviderStatus,
 } from '../../../types/global'
 import { getUserFacingError } from '../../../lib/userError'
+import {
+  PROVIDER_NAMES,
+  ALL_CORE_PROVIDERS,
+  KEY_HEALTH_LABELS,
+  KEYLESS_STATE_LABELS,
+  renderKeylessBadge,
+  formatSeconds,
+  CAPABILITY_LABELS,
+  GithubCopilotLogo,
+  OpenCodeLogo,
+  ClaudeLogo,
+  OpenAILogo,
+  AntigravityLogo,
+} from './aiSectionShared'
 import '../Toolbox.css'
 
 interface Props {
@@ -18,42 +33,6 @@ interface Props {
   onSave: (partial: Partial<HelixSettings>) => Promise<void>
   onRefresh: () => void
 }
-
-const PROVIDER_NAMES: Record<string, string> = {
-  openai: 'OpenAI',
-  anthropic: 'Anthropic',
-  google: 'Google AI (Gemini)',
-  groq: 'Groq Cloud (Ultra-Fast 300 T/s)',
-  openrouter: 'OpenRouter (All-in-One Cloud)',
-  custom: 'Custom / Local (Ollama, vLLM, DeepSeek)'
-}
-
-const ALL_CORE_PROVIDERS: ProviderID[] = ['openai', 'anthropic', 'google', 'groq', 'openrouter']
-
-const KEY_HEALTH_LABELS: Record<KeyHealth, { label: string; className: string }> = {
-  healthy:        { label: 'Connected',     className: 'status-badge--healthy' },
-  rate_limited:   { label: 'Rate Limited',  className: 'status-badge--rate-limited' },
-  quota_exceeded: { label: 'Quota Exceeded',className: 'status-badge--error' },
-  billing_exhausted: { label: 'Billing Exhausted', className: 'status-badge--error' },
-  auth_error:     { label: 'Invalid Key',   className: 'status-badge--error' },
-  unavailable:    { label: 'Unavailable',   className: 'status-badge--error' },
-  unconfigured:   { label: 'Not Configured',className: 'status-badge--unconfigured' }
-}
-
-const CAPABILITY_LABELS: Partial<Record<keyof ModelDefinition['capabilities'], string>> = {
-  vision: 'vision',
-  tool_calling: 'tools',
-  computer_use: 'computer',
-  coding: 'coding',
-  reasoning: 'reasoning',
-  audio: 'audio',
-  realtime: 'realtime',
-  speech_to_text: 'stt',
-  text_to_speech: 'tts',
-  long_context: 'long-ctx',
-  structured_output: 'structured'
-}
-
 export default function AISection({ providers, models, settings, onSave, onRefresh }: Props) {
   const [keyInputs, setKeyInputs] = useState<Record<string, string>>({})
   const [validating, setValidating] = useState<Record<string, boolean>>({})
@@ -65,6 +44,379 @@ export default function AISection({ providers, models, settings, onSave, onRefre
   const [customEndpointName, setCustomEndpointName] = useState('')
   const [customBaseUrl, setCustomBaseUrl] = useState('')
   const [customApiKey, setCustomApiKey] = useState('')
+
+  // ── Keyless Providers State (Copilot, OpenCode, Claude Code, Codex) ──────
+  const [keylessStatus, setKeylessStatus] = useState<KeylessProviderStatusMap>({})
+  const [keylessLoading, setKeylessLoading] = useState(false)
+  const [keylessError, setKeylessError] = useState('')
+
+  // GitHub Copilot device flow
+  const [copilotFlow, setCopilotFlow] = useState<{
+    device_code: string
+    user_code: string
+    verification_uri: string
+    verification_uri_complete?: string
+    expires_in: number
+    interval: number
+  } | null>(null)
+  const [copilotPolling, setCopilotPolling] = useState(false)
+  const [copilotMsg, setCopilotMsg] = useState('')
+  const [copilotCooldown, setCopilotCooldown] = useState(0)
+  const [copilotExpiresIn, setCopilotExpiresIn] = useState(0)
+  const [copilotVerifying, setCopilotVerifying] = useState(false)
+
+  // Codex
+  const [codexTokenInput, setCodexTokenInput] = useState('')
+  const [codexSaving, setCodexSaving] = useState(false)
+  const [codexConnecting, setCodexConnecting] = useState(false)
+  const [codexRefreshing, setCodexRefreshing] = useState(false)
+  const [codexDesktopMsg, setCodexDesktopMsg] = useState('')
+
+  // OpenCode service
+  const [opencodeBusy, setOpencodeBusy] = useState(false)
+  const [opencodeMsg, setOpencodeMsg] = useState('')
+  const [opencodePairing, setOpencodePairing] = useState<{ url: string; expiresAt: number } | null>(null)
+  const [opencodePairingLoading, setOpencodePairingLoading] = useState(false)
+  const [pairingNow, setPairingNow] = useState(Date.now())
+
+  // Antigravity (Google OAuth)
+  const [antigravityConnecting, setAntigravityConnecting] = useState(false)
+  const [antigravityMsg, setAntigravityMsg] = useState('')
+
+  const refreshKeylessStatus = async () => {
+    try {
+      if (window.helix?.getKeylessProviderStatus) {
+        const res = await window.helix.getKeylessProviderStatus()
+        setKeylessStatus(res || {})
+        setKeylessError('')
+      }
+    } catch (err) {
+      setKeylessError(getUserFacingError(err, 'No se pudo comprobar el estado de los proveedores sin API key.'))
+    }
+  }
+
+  React.useEffect(() => {
+    void refreshKeylessStatus()
+  }, [])
+
+  const handleConnectAntigravity = async () => {
+    setAntigravityConnecting(true)
+    setAntigravityMsg('')
+    try {
+      const res = await window.helix.connectAntigravity()
+      setAntigravityMsg(res.message || '')
+      if (res.status === 'connected') {
+        await refreshKeylessStatus()
+        onRefresh()
+        return
+      }
+      if (res.status !== 'pending') return
+      // The OAuth callback arrives in the browser; poll until the session exists.
+      for (let attempt = 0; attempt < 45; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2000))
+        const status = await window.helix.getKeylessProviderStatus()
+        setKeylessStatus(status || {})
+        if (status?.antigravity?.state === 'connected') {
+          setAntigravityMsg('Antigravity conectado correctamente.')
+          onRefresh()
+          return
+        }
+      }
+      setAntigravityMsg('No se completó la autorización. Vuelve a intentarlo.')
+    } catch (err) {
+      setAntigravityMsg(getUserFacingError(err, 'No se pudo iniciar la sesión de Antigravity.'))
+    } finally {
+      setAntigravityConnecting(false)
+    }
+  }
+
+  // Cooldown ticker: honours the server-side polling interval / slow_down.
+  React.useEffect(() => {
+    if (copilotCooldown <= 0) return
+    const timer = setTimeout(() => setCopilotCooldown((v) => Math.max(0, v - 1)), 1000)
+    return () => clearTimeout(timer)
+  }, [copilotCooldown])
+
+  // Device-code expiry ticker.
+  React.useEffect(() => {
+    if (!copilotFlow) return
+    setCopilotExpiresIn(Math.max(0, copilotFlow.expires_in || 0))
+    const timer = setInterval(() => setCopilotExpiresIn((v) => Math.max(0, v - 1)), 1000)
+    return () => clearInterval(timer)
+  }, [copilotFlow])
+
+  // Poll Copilot authorization. The agent enforces GitHub's interval, and we
+  // reschedule using the retry_after it returns instead of a fixed 5s timer.
+  React.useEffect(() => {
+    if (!copilotFlow || !copilotPolling) return
+
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const run = async () => {
+      if (cancelled) return
+      try {
+        const res = await window.helix.pollCopilotLogin(copilotFlow.device_code)
+        if (cancelled) return
+
+        if (res.status === 'authorized') {
+          setCopilotPolling(false)
+          setCopilotFlow(null)
+          setCopilotCooldown(0)
+          setCopilotMsg(
+            res.warning
+              ? `GitHub conectado, pero Copilot no está disponible: ${res.warning}`
+              : 'GitHub Copilot conectado correctamente.',
+          )
+          await refreshKeylessStatus()
+          onRefresh()
+          return
+        }
+
+        if (['expired', 'denied', 'unknown_flow'].includes(res.status)) {
+          setCopilotPolling(false)
+          setCopilotFlow(null)
+          setCopilotCooldown(0)
+          setCopilotMsg(res.message || 'La autorización no se completó.')
+          return
+        }
+
+        if (res.message) setCopilotMsg(res.message)
+
+        // A non-retryable error ends the flow; everything else keeps polling.
+        if (res.status === 'error' && !res.retry_after) {
+          setCopilotPolling(false)
+          setCopilotFlow(null)
+          return
+        }
+
+        const waitSeconds = Math.max(
+          1,
+          res.retry_after ?? Math.max(copilotFlow.interval || 5, 5),
+        )
+        setCopilotCooldown(waitSeconds)
+        timer = setTimeout(run, waitSeconds * 1000)
+      } catch (err) {
+        if (cancelled) return
+        const waitSeconds = Math.max(copilotFlow.interval || 5, 5)
+        setCopilotMsg(getUserFacingError(err, 'No se pudo comprobar la autorización. Se reintentará.'))
+        setCopilotCooldown(waitSeconds)
+        timer = setTimeout(run, waitSeconds * 1000)
+      }
+    }
+
+    // First check after one full interval; polling immediately triggers GitHub's slow_down.
+    timer = setTimeout(run, Math.max(copilotFlow.interval || 5, 5) * 1000)
+
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+    }
+  }, [copilotFlow?.device_code, copilotPolling])
+
+  const handleStartCopilotLogin = async () => {
+    setKeylessLoading(true)
+    setCopilotMsg('')
+    setCopilotCooldown(0)
+    try {
+      const flow = await window.helix.startCopilotLogin()
+      setCopilotFlow(flow)
+      setCopilotPolling(true)
+      const target = flow.verification_uri_complete || flow.verification_uri
+      if (target) {
+        // Prefer the system browser; fall back to window.open in the renderer.
+        try {
+          window.helix.openExternal(target)
+        } catch {
+          window.open(target, '_blank')
+        }
+      }
+    } catch (err) {
+      setCopilotMsg(getUserFacingError(err, 'No se pudo iniciar el inicio de sesión de GitHub.'))
+    } finally {
+      setKeylessLoading(false)
+    }
+  }
+
+  const handleCancelCopilotLogin = () => {
+    setCopilotPolling(false)
+    setCopilotFlow(null)
+    setCopilotCooldown(0)
+    setCopilotMsg('Inicio de sesión cancelado.')
+  }
+
+  const handleVerifyCopilotNow = async () => {
+    if (!copilotFlow || copilotCooldown > 0) return
+    setCopilotVerifying(true)
+    try {
+      const res = await window.helix.pollCopilotLogin(copilotFlow.device_code)
+      if (res.status === 'authorized') {
+        setCopilotPolling(false)
+        setCopilotFlow(null)
+        setCopilotMsg(
+          res.warning
+            ? `GitHub conectado, pero Copilot no está disponible: ${res.warning}`
+            : 'GitHub Copilot conectado correctamente.',
+        )
+        await refreshKeylessStatus()
+        onRefresh()
+        return
+      }
+      if (['expired', 'denied', 'unknown_flow'].includes(res.status)) {
+        setCopilotPolling(false)
+        setCopilotFlow(null)
+      }
+      if (res.message) setCopilotMsg(res.message)
+      if (res.retry_after) setCopilotCooldown(Math.max(1, res.retry_after))
+    } catch (err) {
+      setCopilotMsg(getUserFacingError(err, 'No se pudo comprobar la autorización.'))
+    } finally {
+      setCopilotVerifying(false)
+    }
+  }
+
+  const handleDisconnectKeyless = async (providerId: string, target?: string) => {
+    setKeylessLoading(true)
+    setKeylessError('')
+    try {
+      const res = await window.helix.disconnectKeylessProvider(providerId, target)
+      if (res.status === 'error') {
+        setKeylessError(res.message || 'No se pudo desconectar el proveedor.')
+      }
+      await refreshKeylessStatus()
+      onRefresh()
+    } catch (err) {
+      setKeylessError(getUserFacingError(err, 'No se pudo desconectar el proveedor.'))
+    } finally {
+      setKeylessLoading(false)
+    }
+  }
+
+  const handleSaveCodexToken = async () => {
+    if (!codexTokenInput.trim()) return
+    setCodexSaving(true)
+    setCodexDesktopMsg('')
+    try {
+      const res = await window.helix.saveCodexAuth(codexTokenInput.trim())
+      setCodexTokenInput('')
+      setCodexDesktopMsg(res.message || 'Token guardado.')
+      await refreshKeylessStatus()
+      onRefresh()
+    } catch (err) {
+      setCodexDesktopMsg(getUserFacingError(err, 'No se pudo guardar el token de OpenAI.'))
+    } finally {
+      setCodexSaving(false)
+    }
+  }
+
+  const handleConnectCodexDesktop = async () => {
+    setCodexConnecting(true)
+    setCodexDesktopMsg('')
+    try {
+      const res = await window.helix.connectCodexDesktop()
+      if (res.status === 'connected') {
+        const email = res.user_info?.email || res.user_info?.name || 'OpenAI'
+        setCodexDesktopMsg(`Conectado como ${email}`)
+      } else {
+        setCodexDesktopMsg(
+          [res.message, res.hint].filter(Boolean).join(' ') || 'No se pudo conectar a Codex Desktop.',
+        )
+      }
+      await refreshKeylessStatus()
+      onRefresh()
+    } catch (err) {
+      setCodexDesktopMsg(getUserFacingError(err, 'No se pudo conectar a Codex Desktop.'))
+    } finally {
+      setCodexConnecting(false)
+    }
+  }
+
+  const handleRefreshCodex = async () => {
+    setCodexRefreshing(true)
+    setCodexDesktopMsg('')
+    try {
+      const res = await window.helix.refreshCodexDesktopToken()
+      setCodexDesktopMsg(
+        res.status === 'refreshed'
+          ? 'Sesión de Codex renovada.'
+          : [res.message, res.hint].filter(Boolean).join(' ') || 'No se pudo renovar la sesión.',
+      )
+      await refreshKeylessStatus()
+      onRefresh()
+    } catch (err) {
+      setCodexDesktopMsg(getUserFacingError(err, 'No se pudo renovar la sesión de Codex.'))
+    } finally {
+      setCodexRefreshing(false)
+    }
+  }
+
+  const handleStartOpenCode = async () => {
+    setOpencodeBusy(true)
+    setOpencodeMsg('')
+    try {
+      const res = await window.helix.startOpenCodeServer()
+      setOpencodeMsg(res.started ? res.message || 'Servicio de OpenCode activo.' : res.error || 'No se pudo iniciar OpenCode.')
+      await refreshKeylessStatus()
+      onRefresh()
+    } catch (err) {
+      setOpencodeMsg(getUserFacingError(err, 'No se pudo iniciar el servicio de OpenCode.'))
+    } finally {
+      setOpencodeBusy(false)
+    }
+  }
+
+  const handleStopOpenCode = async () => {
+    setOpencodeBusy(true)
+    setOpencodeMsg('')
+    try {
+      const res = await window.helix.stopOpenCodeServer()
+      setOpencodeMsg(res.stopped ? res.message || 'Servicio de OpenCode detenido.' : res.error || 'No se pudo detener OpenCode.')
+      setOpencodePairing(null)
+      await refreshKeylessStatus()
+      onRefresh()
+    } catch (err) {
+      setOpencodeMsg(getUserFacingError(err, 'No se pudo detener el servicio de OpenCode.'))
+    } finally {
+      setOpencodeBusy(false)
+    }
+  }
+
+  const handleCreateOpenCodePairing = async () => {
+    setOpencodePairingLoading(true)
+    setOpencodeMsg('')
+    try {
+      const res = await window.helix.getOpenCodePairingLink()
+      if (res.ok && res.pairing_url) {
+        const expiresIn = Math.max(30, res.expires_in || 300)
+        setOpencodePairing({ url: res.pairing_url, expiresAt: Date.now() + expiresIn * 1000 })
+        setPairingNow(Date.now())
+        try {
+          window.helix.openExternal(res.pairing_url)
+        } catch {
+          window.open(res.pairing_url, '_blank')
+        }
+        setOpencodeMsg('Enlace de un solo uso generado y abierto en tu navegador.')
+      } else {
+        setOpencodeMsg(res.error || 'No se pudo generar el enlace de emparejamiento.')
+      }
+    } catch (err) {
+      setOpencodeMsg(getUserFacingError(err, 'No se pudo generar el enlace de emparejamiento.'))
+    } finally {
+      setOpencodePairingLoading(false)
+    }
+  }
+
+  // Pairing-link expiry ticker (links are single-use and expire in ~5 min).
+  React.useEffect(() => {
+    if (!opencodePairing) return
+    const timer = setInterval(() => setPairingNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [opencodePairing])
+
+  const pairingSecondsLeft = opencodePairing
+    ? Math.max(0, Math.ceil((opencodePairing.expiresAt - pairingNow) / 1000))
+    : 0
+  const pairingExpired = Boolean(opencodePairing) && pairingSecondsLeft <= 0
 
   // Llama Server (llama.cpp) state
   const [llamaStatus, setLlamaStatus] = useState<LlamaServerStatus | null>(null)
@@ -368,6 +720,735 @@ export default function AISection({ providers, models, settings, onSave, onRefre
           </div>
         )
       })}
+
+      {/* ── Keyless & OAuth Providers (GitHub Copilot, OpenCode, Claude Code, Codex) ── */}
+      <div className="toolbox-card" style={{ marginBottom: 16 }}>
+        <div className="toolbox-card__header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span className="toolbox-card__title">Proveedores sin API Key (OAuth & Locales)</span>
+            <span className="text-xs text-muted">Copilot · OpenCode · Claude Code · Codex · Antigravity</span>
+          </div>
+          <button
+            type="button"
+            className="validate-btn"
+            style={{ fontSize: 11 }}
+            onClick={() => {
+              void refreshKeylessStatus()
+              onRefresh()
+            }}
+          >
+            Actualizar estados
+          </button>
+        </div>
+
+        <p className="toolbox-section__desc" style={{ marginBottom: 14 }}>
+          Reutiliza las sesiones que ya tienes en este equipo. HELIX nunca pide ni muestra
+          las claves de esas cuentas; solo comprueba si la sesión está disponible.
+        </p>
+
+        {keylessError && (
+          <p className="text-xs" style={{ color: 'var(--orange)', margin: '0 0 10px' }}>
+            {keylessError}
+          </p>
+        )}
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {/* 1. GitHub Copilot */}
+          <div
+            style={{
+              padding: 12,
+              background: 'var(--canvas)',
+              borderRadius: 'var(--radius-btn)',
+              border: '1px solid var(--border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <GithubCopilotLogo />
+                <div>
+                  <span className="text-sm weight-medium text-bone">GitHub Copilot</span>
+                  <span className="text-xs text-muted" style={{ marginLeft: 8 }}>
+                    OAuth Device Flow · usa tu suscripción de Copilot
+                  </span>
+                </div>
+              </div>
+              {renderKeylessBadge(keylessStatus?.copilot?.state)}
+            </div>
+
+            {(keylessStatus?.copilot?.account || keylessStatus?.copilot?.plan) && (
+              <div style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {keylessStatus?.copilot?.account && (
+                  <span>
+                    Cuenta: <strong>{keylessStatus.copilot.account}</strong>
+                  </span>
+                )}
+                {keylessStatus?.copilot?.plan && <span>· Plan: {keylessStatus.copilot.plan}</span>}
+                {typeof keylessStatus?.copilot?.models_count === 'number' && (
+                  <span>· {keylessStatus.copilot.models_count} modelos</span>
+                )}
+              </div>
+            )}
+
+            {keylessStatus?.copilot?.detail && (
+              <p className="text-xs" style={{ margin: 0, color: 'var(--muted)' }}>
+                {keylessStatus.copilot.detail}
+              </p>
+            )}
+            {keylessStatus?.copilot?.hint && (
+              <p className="text-xs" style={{ margin: 0, color: 'var(--orange)' }}>
+                {keylessStatus.copilot.hint}
+              </p>
+            )}
+
+            {copilotFlow && (
+              <div
+                style={{
+                  background: 'rgba(56, 189, 248, 0.08)',
+                  border: '1px solid rgba(56, 189, 248, 0.3)',
+                  borderRadius: 6,
+                  padding: 12,
+                  marginTop: 6,
+                }}
+              >
+                <p className="text-xs text-bone" style={{ margin: '0 0 8px' }}>
+                  1. Copia tu código de un solo uso:
+                </p>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+                  <span
+                    style={{
+                      fontFamily: 'monospace',
+                      fontSize: 18,
+                      fontWeight: 'bold',
+                      letterSpacing: 2,
+                      color: 'var(--chalk)',
+                      background: 'var(--carbon)',
+                      padding: '4px 12px',
+                      borderRadius: 4,
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    {copilotFlow.user_code}
+                  </span>
+                  <button
+                    type="button"
+                    className="validate-btn"
+                    style={{ fontSize: 11 }}
+                    onClick={() => {
+                      navigator.clipboard.writeText(copilotFlow.user_code)
+                      setCopilotMsg('Código copiado al portapapeles.')
+                    }}
+                  >
+                    Copiar código
+                  </button>
+                </div>
+
+                <p className="text-xs text-bone" style={{ margin: '0 0 8px' }}>
+                  2. Ingresa el código en GitHub:{' '}
+                  <a
+                    href={copilotFlow.verification_uri_complete || copilotFlow.verification_uri}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: 'var(--accent)', textDecoration: 'underline' }}
+                  >
+                    {copilotFlow.verification_uri}
+                  </a>
+                </p>
+
+                <p className="text-xs text-muted" style={{ margin: '0 0 8px' }}>
+                  El código caduca en {formatSeconds(copilotExpiresIn)}.
+                  {copilotCooldown > 0 && ` Próxima comprobación en ${formatSeconds(copilotCooldown)}.`}
+                </p>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8, flexWrap: 'wrap' }}>
+                  <span className="text-xs text-muted" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span
+                      style={{
+                        display: 'inline-block',
+                        width: 8,
+                        height: 8,
+                        borderRadius: '50%',
+                        backgroundColor: 'var(--accent)',
+                        animation: 'pulse 1.5s infinite',
+                      }}
+                    />
+                    Esperando que autorices en tu navegador…
+                  </span>
+                  <button
+                    type="button"
+                    className="validate-btn"
+                    style={{ fontSize: 11 }}
+                    disabled={copilotVerifying || copilotCooldown > 0}
+                    title={
+                      copilotCooldown > 0
+                        ? `GitHub pidió esperar ${formatSeconds(copilotCooldown)} antes de comprobar de nuevo.`
+                        : 'Comprobar ahora'
+                    }
+                    onClick={handleVerifyCopilotNow}
+                  >
+                    {copilotVerifying
+                      ? 'Comprobando…'
+                      : copilotCooldown > 0
+                        ? `Espera ${formatSeconds(copilotCooldown)}`
+                        : 'Verificar ahora'}
+                  </button>
+                  <button
+                    type="button"
+                    className="validate-btn"
+                    style={{ fontSize: 11, marginLeft: 'auto' }}
+                    onClick={handleCancelCopilotLogin}
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {copilotMsg && (
+              <p
+                className="text-xs"
+                style={{
+                  color: copilotMsg.toLowerCase().includes('correctamente') ? 'var(--green)' : 'var(--orange)',
+                  margin: '4px 0',
+                }}
+              >
+                {copilotMsg}
+              </p>
+            )}
+
+            <div style={{ display: 'flex', gap: 8, marginTop: 4, flexWrap: 'wrap' }}>
+              {keylessStatus?.copilot?.authenticated ? (
+                <button
+                  type="button"
+                  className="validate-btn"
+                  style={{ color: 'var(--red)', borderColor: 'rgba(212, 84, 74, 0.4)' }}
+                  disabled={keylessLoading}
+                  onClick={() => handleDisconnectKeyless('copilot')}
+                >
+                  Desconectar GitHub
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="validate-btn"
+                  disabled={keylessLoading || copilotPolling}
+                  onClick={handleStartCopilotLogin}
+                >
+                  {copilotPolling ? 'Esperando confirmación…' : 'Conectar con GitHub'}
+                </button>
+              )}
+            </div>
+
+            {!keylessStatus?.copilot?.authenticated && (
+              <details style={{ marginTop: 8 }}>
+                <summary className="text-xs text-muted" style={{ cursor: 'pointer', userSelect: 'none' }}>
+                  Pegar token de GitHub manualmente (avanzado)
+                </summary>
+                <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                  <input
+                    className="form-input"
+                    type="password"
+                    placeholder="gho_… o ghp_… (token de gh auth token)"
+                    style={{ flex: 1, fontSize: 11 }}
+                    id="copilot-manual-token-input"
+                    autoComplete="off"
+                  />
+                  <button
+                    type="button"
+                    className="validate-btn"
+                    style={{ fontSize: 11 }}
+                    onClick={async () => {
+                      const input = document.getElementById('copilot-manual-token-input') as HTMLInputElement | null
+                      const token = input?.value?.trim()
+                      if (!token) return
+                      try {
+                        const res = await window.helix.saveCopilotToken(token)
+                        if (input) input.value = ''
+                        setCopilotMsg(
+                          [res.message, res.hint].filter(Boolean).join(' ') ||
+                            (res.status === 'connected' ? 'Conectado correctamente.' : 'Token guardado.'),
+                        )
+                        await refreshKeylessStatus()
+                        onRefresh()
+                      } catch (err) {
+                        setCopilotMsg(getUserFacingError(err, 'No se pudo guardar el token de GitHub.'))
+                      }
+                    }}
+                  >
+                    Guardar token
+                  </button>
+                </div>
+                <p className="text-xs text-muted" style={{ margin: '4px 0 0' }}>
+                  Ejecuta <code>gh auth token</code> en la terminal y pega el resultado aquí.
+                </p>
+              </details>
+            )}
+          </div>
+
+          {/* 2. OpenCode (servicio local) */}
+          <div
+            style={{
+              padding: 12,
+              background: 'var(--canvas)',
+              borderRadius: 'var(--radius-btn)',
+              border: '1px solid var(--border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <OpenCodeLogo />
+                <div>
+                  <span className="text-sm weight-medium text-bone">OpenCode (servicio local)</span>
+                  <span className="text-xs text-muted" style={{ marginLeft: 8 }}>
+                    API nativa de OpenCode · sin clave para HELIX
+                  </span>
+                </div>
+              </div>
+              {renderKeylessBadge(keylessStatus?.opencode?.state)}
+            </div>
+
+            <p className="text-xs text-muted" style={{ margin: 0 }}>
+              Usa el servicio oficial de OpenCode en{' '}
+              <code>{keylessStatus?.opencode?.url || 'http://127.0.0.1:4096'}</code>. HELIX habla con
+              él mediante <code>opencode api</code>; no es un endpoint compatible con OpenAI.
+              Responde en modo conversación: para tareas que necesiten herramientas o delegación,
+              elige Copilot, Codex u otro proveedor.
+            </p>
+
+            {keylessStatus?.opencode?.detail && (
+              <p className="text-xs" style={{ margin: 0, color: 'var(--muted)' }}>
+                {keylessStatus.opencode.detail}
+                {keylessStatus.opencode.version ? ` · v${keylessStatus.opencode.version}` : ''}
+              </p>
+            )}
+            {keylessStatus?.opencode?.hint && (
+              <p className="text-xs" style={{ margin: 0, color: 'var(--orange)' }}>
+                {keylessStatus.opencode.hint}
+              </p>
+            )}
+
+            {keylessStatus?.opencode?.credentials && keylessStatus.opencode.credentials.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
+                {keylessStatus.opencode.credentials.map((cred, index) => (
+                  <div
+                    key={cred.id || `${cred.integration}-${index}`}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      padding: '6px 8px',
+                      background: 'var(--carbon)',
+                      borderRadius: 4,
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    <span className="text-xs text-bone">
+                      {cred.label || cred.integration || 'Cuenta conectada'}
+                      {cred.integration ? ` · ${cred.integration}` : ''}
+                      {cred.active ? ' · activa' : ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="validate-btn"
+                      style={{ fontSize: 10, color: 'var(--red)', borderColor: 'rgba(212, 84, 74, 0.4)' }}
+                      disabled={keylessLoading}
+                      onClick={() => handleDisconnectKeyless('opencode', cred.integration || undefined)}
+                    >
+                      Desconectar
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {opencodeMsg && (
+              <span className="text-xs" style={{ color: 'var(--amber)' }}>
+                {opencodeMsg}
+              </span>
+            )}
+
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {!keylessStatus?.opencode?.running ? (
+                <button
+                  type="button"
+                  className="validate-btn"
+                  style={{ fontSize: 11 }}
+                  disabled={opencodeBusy}
+                  onClick={handleStartOpenCode}
+                >
+                  {opencodeBusy ? 'Iniciando…' : 'Iniciar servicio'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="disconnect-btn"
+                  style={{ fontSize: 11 }}
+                  disabled={opencodeBusy}
+                  onClick={handleStopOpenCode}
+                >
+                  {opencodeBusy ? 'Deteniendo…' : 'Detener servicio'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="validate-btn"
+                style={{ fontSize: 11 }}
+                disabled={opencodePairingLoading}
+                onClick={handleCreateOpenCodePairing}
+              >
+                {opencodePairingLoading ? 'Generando enlace…' : 'Conectar cuenta (enlace de emparejamiento)'}
+              </button>
+              <button
+                type="button"
+                className="validate-btn"
+                style={{ fontSize: 11 }}
+                onClick={() => {
+                  void refreshKeylessStatus()
+                  onRefresh()
+                }}
+              >
+                Comprobar conexión
+              </button>
+            </div>
+
+            {opencodePairing && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%' }}>
+                  <input
+                    type="text"
+                    readOnly
+                    className="form-input"
+                    style={{ fontSize: 11, flex: 1 }}
+                    value={opencodePairing.url}
+                  />
+                  <button
+                    type="button"
+                    className="validate-btn"
+                    style={{ fontSize: 11 }}
+                    onClick={() => {
+                      navigator.clipboard.writeText(opencodePairing.url)
+                      setOpencodeMsg('Enlace copiado al portapapeles.')
+                    }}
+                  >
+                    Copiar enlace
+                  </button>
+                </div>
+                <p className="text-xs" style={{ margin: 0, color: pairingExpired ? 'var(--orange)' : 'var(--muted)' }}>
+                  {pairingExpired
+                    ? 'El enlace caducó. Genera uno nuevo (son de un solo uso).'
+                    : `Enlace de un solo uso · caduca en ${formatSeconds(pairingSecondsLeft)}.`}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* 3. Claude Code (puente local) */}
+          <div
+            style={{
+              padding: 12,
+              background: 'var(--canvas)',
+              borderRadius: 'var(--radius-btn)',
+              border: '1px solid var(--border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <ClaudeLogo />
+                <div>
+                  <span className="text-sm weight-medium text-bone">Claude Code (puente local)</span>
+                  <span className="text-xs text-muted" style={{ marginLeft: 8 }}>
+                    Solo si ejecutas un puente OpenAI-compatible
+                  </span>
+                </div>
+              </div>
+              {renderKeylessBadge(keylessStatus?.claude_code?.state)}
+            </div>
+
+            <p className="text-xs text-muted" style={{ margin: 0 }}>
+              Claude Code no expone una API HTTP por sí mismo. HELIX lo usa únicamente si defines
+              <code> CLAUDE_CODE_API_URL </code>
+              apuntando a un puente compatible con OpenAI en{' '}
+              <code>{keylessStatus?.claude_code?.url || 'http://127.0.0.1:3100/v1'}</code>.
+            </p>
+
+            {keylessStatus?.claude_code?.detail && (
+              <p className="text-xs" style={{ margin: 0, color: 'var(--muted)' }}>
+                {keylessStatus.claude_code.detail}
+              </p>
+            )}
+            {keylessStatus?.claude_code?.hint && (
+              <p className="text-xs" style={{ margin: 0, color: 'var(--orange)' }}>
+                {keylessStatus.claude_code.hint}
+              </p>
+            )}
+
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                className="validate-btn"
+                style={{ fontSize: 11 }}
+                onClick={() => {
+                  void refreshKeylessStatus()
+                  onRefresh()
+                }}
+              >
+                Comprobar conexión
+              </button>
+            </div>
+          </div>
+
+          {/* 4. OpenAI (sesión de Codex) */}
+          <div
+            style={{
+              padding: 12,
+              background: 'var(--canvas)',
+              borderRadius: 'var(--radius-btn)',
+              border: '1px solid var(--border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <OpenAILogo />
+                <div>
+                  <span className="text-sm weight-medium text-bone">OpenAI (sesión de Codex)</span>
+                  <span className="text-xs text-muted" style={{ marginLeft: 8 }}>
+                    Reutiliza el inicio de sesión de Codex Desktop
+                  </span>
+                </div>
+              </div>
+              {renderKeylessBadge(keylessStatus?.openai_codex?.state)}
+            </div>
+
+            {(keylessStatus?.openai_codex?.account ||
+              keylessStatus?.openai_codex?.auth_mode ||
+              typeof keylessStatus?.openai_codex?.expires_in === 'number') && (
+              <div style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {keylessStatus?.openai_codex?.account && (
+                  <span>
+                    Cuenta: <strong>{keylessStatus.openai_codex.account}</strong>
+                  </span>
+                )}
+                {keylessStatus?.openai_codex?.auth_mode && (
+                  <span>
+                    ·{' '}
+                    {keylessStatus.openai_codex.auth_mode === 'chatgpt'
+                      ? 'plan ChatGPT'
+                      : 'clave de API'}
+                  </span>
+                )}
+                {typeof keylessStatus?.openai_codex?.expires_in === 'number' && (
+                  <span>
+                    · token válido{' '}
+                    {keylessStatus.openai_codex.expires_in > 0
+                      ? formatSeconds(keylessStatus.openai_codex.expires_in)
+                      : 'caducado'}
+                  </span>
+                )}
+                {typeof keylessStatus?.openai_codex?.models_count === 'number' && (
+                  <span>· {keylessStatus.openai_codex.models_count} modelos</span>
+                )}
+              </div>
+            )}
+
+            {keylessStatus?.openai_codex?.detail && (
+              <p className="text-xs" style={{ margin: 0, color: 'var(--muted)' }}>
+                {keylessStatus.openai_codex.detail}
+              </p>
+            )}
+            {keylessStatus?.openai_codex?.hint && (
+              <p className="text-xs" style={{ margin: 0, color: 'var(--orange)' }}>
+                {keylessStatus.openai_codex.hint}
+              </p>
+            )}
+
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="validate-btn"
+                style={{
+                  background: 'var(--accent)',
+                  color: '#fff',
+                  border: 'none',
+                  padding: '6px 14px',
+                  cursor: codexConnecting ? 'wait' : 'pointer',
+                }}
+                disabled={codexConnecting}
+                onClick={handleConnectCodexDesktop}
+              >
+                {codexConnecting
+                  ? 'Detectando…'
+                  : keylessStatus?.openai_codex?.state === 'connected'
+                    ? 'Re-sincronizar Codex Desktop'
+                    : 'Conectar desde Codex Desktop'}
+              </button>
+
+              <button
+                type="button"
+                className="validate-btn"
+                style={{ fontSize: 11 }}
+                disabled={codexRefreshing}
+                onClick={handleRefreshCodex}
+              >
+                {codexRefreshing ? 'Renovando…' : 'Renovar token'}
+              </button>
+
+              {keylessStatus?.openai_codex?.authenticated && (
+                <button
+                  type="button"
+                  className="validate-btn"
+                  style={{ color: 'var(--red)', borderColor: 'rgba(212, 84, 74, 0.4)' }}
+                  disabled={keylessLoading}
+                  onClick={() => handleDisconnectKeyless('openai_codex')}
+                >
+                  Desconectar
+                </button>
+              )}
+            </div>
+
+            {codexDesktopMsg && (
+              <div style={{ fontSize: 12, color: 'var(--accent)' }}>{codexDesktopMsg}</div>
+            )}
+
+            <details style={{ marginTop: 4 }}>
+              <summary style={{ fontSize: 11, color: 'var(--muted)', cursor: 'pointer' }}>
+                O ingresar un token de OpenAI manualmente (avanzado)
+              </summary>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8 }}>
+                <input
+                  className="form-input"
+                  type="password"
+                  placeholder={
+                    keylessStatus?.openai_codex?.has_manual_token
+                      ? '••••••••••••••••••••••••'
+                      : 'Pega OPENAI_CODEX_TOKEN o una API Key sk-…'
+                  }
+                  value={codexTokenInput}
+                  onChange={(e) => setCodexTokenInput(e.target.value)}
+                  style={{ flex: 1 }}
+                  autoComplete="off"
+                />
+                <button
+                  type="button"
+                  className="validate-btn"
+                  disabled={!codexTokenInput.trim() || codexSaving}
+                  onClick={handleSaveCodexToken}
+                >
+                  {codexSaving ? 'Guardando…' : 'Guardar'}
+                </button>
+              </div>
+            </details>
+          </div>
+
+          {/* 5. Google Antigravity (OAuth) */}
+          <div
+            style={{
+              padding: 12,
+              background: 'var(--canvas)',
+              borderRadius: 'var(--radius-btn)',
+              border: '1px solid var(--border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <AntigravityLogo />
+                <div>
+                  <span className="text-sm weight-medium text-bone">Google Antigravity</span>
+                  <span className="text-xs text-muted" style={{ marginLeft: 8 }}>
+                    OAuth de Google · sin API key
+                  </span>
+                </div>
+              </div>
+              {renderKeylessBadge(keylessStatus?.antigravity?.state)}
+            </div>
+
+            <p className="text-xs text-muted" style={{ margin: 0 }}>
+              Inicia sesión con tu cuenta de Google para usar los modelos de Antigravity
+              (Gemini, Claude y GPT-OSS) a través de Cloud Code Assist. El token se guarda
+              localmente y se renueva solo.
+            </p>
+
+            {keylessStatus?.antigravity?.detail && (
+              <p className="text-xs" style={{ margin: 0, color: 'var(--muted)' }}>
+                {keylessStatus.antigravity.detail}
+                {typeof keylessStatus.antigravity.models_count === 'number'
+                  ? ` · ${keylessStatus.antigravity.models_count} modelos`
+                  : ''}
+              </p>
+            )}
+            {keylessStatus?.antigravity?.hint && (
+              <p className="text-xs" style={{ margin: 0, color: 'var(--orange)' }}>
+                {keylessStatus.antigravity.hint}
+              </p>
+            )}
+            {antigravityMsg && (
+              <span className="text-xs" style={{ color: 'var(--amber)' }}>
+                {antigravityMsg}
+              </span>
+            )}
+
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="validate-btn"
+                style={{
+                  background: 'var(--accent)',
+                  color: '#fff',
+                  border: 'none',
+                  padding: '6px 14px',
+                  cursor: antigravityConnecting ? 'wait' : 'pointer',
+                }}
+                disabled={antigravityConnecting}
+                onClick={handleConnectAntigravity}
+              >
+                {antigravityConnecting
+                  ? 'Esperando autorización…'
+                  : keylessStatus?.antigravity?.state === 'connected'
+                    ? 'Reconectar con Google'
+                    : 'Conectar con Google'}
+              </button>
+
+              {keylessStatus?.antigravity?.state === 'connected' && (
+                <button
+                  type="button"
+                  className="validate-btn"
+                  style={{ color: 'var(--red)', borderColor: 'rgba(212, 84, 74, 0.4)' }}
+                  disabled={keylessLoading}
+                  onClick={() => handleDisconnectKeyless('antigravity')}
+                >
+                  Desconectar
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="validate-btn"
+                style={{ fontSize: 11 }}
+                onClick={() => {
+                  void refreshKeylessStatus()
+                  onRefresh()
+                }}
+              >
+                Comprobar conexión
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* ── llama.cpp local runtime ── */}
       <div className="toolbox-card" style={{ marginBottom: 16 }}>

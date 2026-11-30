@@ -232,3 +232,16 @@ async def test_mouse_tool_unknown_operation_is_never_reported_as_success():
 
     assert not result.success
     assert "Invalid mouse operation" in result.error
+
+
+@pytest.mark.asyncio
+async def test_mouse_tool_without_pyautogui_reports_unavailable_instead_of_success(
+    monkeypatch,
+):
+    monkeypatch.setattr(mouse_tool_module, "_PYAUTOGUI_AVAILABLE", False)
+
+    result = await MouseTool().execute({"operation": "move", "x": 10, "y": 10})
+
+    assert not result.success
+    assert "not available" in result.error
+    assert "computer.runtime" in result.error

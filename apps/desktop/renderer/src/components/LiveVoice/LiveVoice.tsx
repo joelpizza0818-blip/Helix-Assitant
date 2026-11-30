@@ -1,8 +1,20 @@
 import React, { useEffect, useState } from 'react'
 import { useVoiceSession, VoiceState } from '../../hooks/useVoiceSession'
-import { HelixNucleus } from './HelixNucleus'
+import { HelixNucleus, NUCLEUS_TYPES, NUCLEUS_COLOR_SCHEMES, NUCLEUS_META, type NucleusType, type NucleusColorScheme } from './HelixNucleus'
 import { HelixLogo } from '../HelixLogo/HelixLogo'
+import type { AgentGroup, AgentProfile } from '../../types/global'
 import './LiveVoice.css'
+
+/** Assign a deterministic nucleus type per agent index in collaborative mode */
+const COLLAB_NUCLEI: NucleusType[] = [
+  'pulsar', 'crystal', 'plasma', 'mandala', 'torus',
+  'quantum', 'atom', 'supernova', 'neural', 'wormhole',
+]
+/** Assign a deterministic color scheme per agent index */
+const COLLAB_SCHEMES: NucleusColorScheme[] = [
+  'ice', 'violet', 'emerald', 'gold', 'rose',
+  'neon', 'fire', 'storm', 'aurora', 'default',
+]
 
 interface LiveVoiceProps {
   isOpen: boolean
@@ -22,7 +34,7 @@ function getStateLabel(state: VoiceState): string {
     case 'PROCESSING':
       return 'Comprendiendo audio...'
     case 'THINKING':
-      return 'Helix está pensando...'
+      return 'Helix está preparando la respuesta...'
     case 'SPEAKING':
       return 'Helix está hablando'
     case 'AWAITING_CONFIRMATION':
@@ -57,17 +69,34 @@ export const LiveVoice: React.FC<LiveVoiceProps> = ({
     transcript,
     lastUserSpeech,
     lastAssistantSpeech,
+    activeSpeaker,
+    messages,
     pendingConfirmation,
+    pendingQuestion,
     error,
     startSession,
     stopSession,
     toggleMute,
     interrupt,
     confirmAction,
+    answerQuestion,
   } = useVoiceSession({ silenceMs })
 
   const [hasStarted, setHasStarted] = useState(false)
   const [nucleusSize, setNucleusSize] = useState(400)
+  const [nucleusType, setNucleusType] = useState<NucleusType>('stellar')
+  const [colorScheme, setColorScheme] = useState<NucleusColorScheme>('default')
+  const [nucleusPickerOpen, setNucleusPickerOpen] = useState(false)
+  const [collaborationOpen, setCollaborationOpen] = useState(false)
+  const [collaborationProfiles, setCollaborationProfiles] = useState<AgentProfile[]>([])
+  const [collaborationGroups, setCollaborationGroups] = useState<AgentGroup[]>([])
+  const [selectedParticipants, setSelectedParticipants] = useState<string[]>([])
+  const [selectedGroup, setSelectedGroup] = useState<string>('')
+  const [collaborationStatus, setCollaborationStatus] = useState<string | null>(null)
+  const [collaborationMembers, setCollaborationMembers] = useState<Array<{ id: string; name: string; color: string; role: string }>>([])
+  const [selectedSpeakerId, setSelectedSpeakerId] = useState('helix')
+  // Whether the selected speaker target is "direct" (bypasses orchestration routing)
+  const [directMode, setDirectMode] = useState(false)
 
   // The same overlay works in the compact 420x640 floating window and in the
   // expanded 920x720 Live Voice window, so the nucleus has to follow the
@@ -115,6 +144,62 @@ export const LiveVoice: React.FC<LiveVoiceProps> = ({
     onClose()
   }
 
+  const openCollaborationPicker = async () => {
+    const [profiles, groups] = await Promise.all([
+      window.helix?.getSubagentProfiles?.() ?? Promise.resolve([]),
+      window.helix?.getSubagentGroups?.() ?? Promise.resolve([]),
+    ])
+    setCollaborationProfiles(profiles.slice(0, 50))
+    setCollaborationGroups(groups)
+    setCollaborationOpen(true)
+  }
+
+  const toggleParticipant = (profileId: string) => {
+    setSelectedParticipants((current) => current.includes(profileId)
+      ? current.filter((id) => id !== profileId)
+      : current.length >= 5 ? current : [...current, profileId])
+    setSelectedGroup('')
+  }
+
+  const startCollaboration = async () => {
+    if (!selectedGroup && selectedParticipants.length === 0) return
+    try {
+      const memberIds = selectedGroup
+        ? (collaborationGroups.find((group) => group.group_id === selectedGroup)?.members || []).slice(0, 5)
+        : selectedParticipants.slice(0, 5)
+      if (memberIds.length === 0) throw new Error('Selecciona al menos un agente.')
+      setCollaborationMembers(collaborationProfiles
+        .filter((profile) => memberIds.includes(profile.profile_id))
+        .map((profile) => ({ id: profile.profile_id, name: profile.name, color: profile.color, role: profile.role })))
+      const accepted = await window.helix?.voiceSend?.({
+        type: 'VOICE_COLLABORATION_START',
+        payload: { session_id: sessionId, profile_ids: memberIds },
+      })
+      if (!accepted) throw new Error('La sesión de Live Audio no aceptó la selección.')
+      setCollaborationStatus(memberIds.length === 1
+        ? 'Chat privado activo · agente seleccionado'
+        : `Colaboración efímera activa · ${memberIds.length} agentes`)
+      setCollaborationOpen(false)
+    } catch (error) {
+      setCollaborationStatus(error instanceof Error ? error.message : 'No se pudo iniciar el equipo.')
+    }
+  }
+
+  const selectSpeaker = async (speakerId: string, isDirect = false) => {
+    setSelectedSpeakerId(speakerId)
+    setDirectMode(isDirect)
+    await window.helix?.voiceSend?.({
+      type: 'VOICE_CONFIG',
+      payload: {
+        session_id: sessionId,
+        target_agent_id: speakerId,
+        // direct_only: true means the message goes straight to that agent
+        // without being re-routed by the orchestrator to others.
+        direct_only: isDirect,
+      },
+    })
+  }
+
   if (!isOpen) return null
 
   return (
@@ -148,6 +233,26 @@ export const LiveVoice: React.FC<LiveVoiceProps> = ({
           </button>
           <button
             type="button"
+            className="live-voice-nucleus-btn"
+            onClick={() => setNucleusPickerOpen((v) => !v)}
+            title="Cambiar tipo de núcleo"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="12" cy="12" r="3" /><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" />
+            </svg>
+            <span>Núcleo</span>
+          </button>
+          <button
+            type="button"
+            className="live-voice-collab-btn"
+            onClick={() => void openCollaborationPicker()}
+            title="Activar modo de colaboración"
+          >
+            <span>◉</span>
+            <span>Colaborar</span>
+          </button>
+          <button
+            type="button"
             className="live-voice-switch-btn"
             onClick={handleExitToChat}
             title="Continuar esta conversación mediante texto en el chat"
@@ -172,6 +277,85 @@ export const LiveVoice: React.FC<LiveVoiceProps> = ({
         </div>
       </header>
 
+      {nucleusPickerOpen && (
+        <section className="live-voice-nucleus-picker" aria-label="Seleccionar tipo de núcleo">
+          <div className="live-voice-nucleus-picker__header">
+            <strong>Núcleo visual</strong>
+            <button type="button" onClick={() => setNucleusPickerOpen(false)} aria-label="Cerrar">×</button>
+          </div>
+          <div className="live-voice-nucleus-picker__schemes">
+            <span className="live-voice-nucleus-picker__label">Color</span>
+            {NUCLEUS_COLOR_SCHEMES.map((scheme) => (
+              <button
+                key={scheme}
+                type="button"
+                className={`live-voice-scheme-chip${colorScheme === scheme ? ' is-active' : ''}`}
+                onClick={() => setColorScheme(scheme)}
+              >
+                {scheme}
+              </button>
+            ))}
+          </div>
+          <div className="live-voice-nucleus-picker__grid">
+            {NUCLEUS_TYPES.map((type) => (
+              <button
+                key={type}
+                type="button"
+                className={`live-voice-nucleus-chip${nucleusType === type ? ' is-active' : ''}`}
+                onClick={() => { setNucleusType(type); setNucleusPickerOpen(false) }}
+                title={NUCLEUS_META[type].description}
+              >
+                <div className="live-voice-nucleus-chip__preview">
+                  <HelixNucleus
+                    state="IDLE"
+                    audioLevel={0.1}
+                    size={56}
+                    nucleusType={type}
+                    colorScheme={colorScheme}
+                  />
+                </div>
+                <span>{NUCLEUS_META[type].label}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {collaborationOpen && (
+        <section className="live-voice-collab-picker" aria-label="Seleccionar equipo de colaboración">
+          <div className="live-voice-collab-picker__header">
+            <strong>Modo colaboración</strong>
+            <button type="button" onClick={() => setCollaborationOpen(false)} aria-label="Cerrar selección">×</button>
+          </div>
+          <p>Elige un grupo existente o hasta 5 agentes. HELIX seguirá moderando los turnos.</p>
+          {collaborationGroups.length > 0 && (
+            <label className="live-voice-collab-option">
+              <span>Grupo existente</span>
+              <select value={selectedGroup} onChange={(event) => { setSelectedGroup(event.target.value); setSelectedParticipants([]) }}>
+                <option value="">Seleccionar grupo…</option>
+                {collaborationGroups.map((group) => <option key={group.group_id} value={group.group_id}>{group.name}</option>)}
+              </select>
+            </label>
+          )}
+          <div className="live-voice-collab-list">
+            {collaborationProfiles.map((profile) => (
+              <button
+                type="button"
+                key={profile.profile_id}
+                className={`live-voice-collab-agent${selectedParticipants.includes(profile.profile_id) ? ' is-selected' : ''}`}
+                onClick={() => toggleParticipant(profile.profile_id)}
+                disabled={Boolean(selectedGroup)}
+              >
+                <span className="live-voice-collab-agent__dot" style={{ background: profile.color }} />
+                <span>{profile.name}</span>
+                <small>{profile.role}</small>
+              </button>
+            ))}
+          </div>
+          <button type="button" className="live-voice-collab-start" onClick={() => void startCollaboration()} disabled={!selectedGroup && selectedParticipants.length === 0}>Iniciar equipo</button>
+        </section>
+      )}
+
       {/* ── Center Stage: 3D Energetic Nucleus ─────────────────── */}
       <main className="live-voice-stage">
         <div className="live-voice-state-label">
@@ -179,14 +363,153 @@ export const LiveVoice: React.FC<LiveVoiceProps> = ({
           <span>{getStateLabel(state)}</span>
         </div>
 
-        <div
-          className="live-voice-nucleus"
-          onDoubleClick={
-            isSuppressed ? () => void onSuppressionChange(false) : undefined
-          }
-        >
-          <HelixNucleus state={state} audioLevel={audioLevel} size={nucleusSize} />
-        </div>
+        {collaborationStatus && collaborationMembers.length > 0 ? (
+          // ── suppressed bubble: in suppressed mode show a compact overview ──
+          isSuppressed ? (
+            <div
+              className="live-voice-nucleus"
+              style={{ ['--speaker-color' as string]: activeSpeaker?.color || '#ee6018' }}
+              onDoubleClick={() => void onSuppressionChange(false)}
+            >
+              <HelixNucleus state={state} audioLevel={audioLevel} size={nucleusSize} accentColor={activeSpeaker?.color} nucleusType={nucleusType} colorScheme={colorScheme} />
+            </div>
+          ) : (
+          <div className="live-voice-meet-layout">
+            <div className="live-voice-meet-grid" role="group" aria-label="Participantes de la colaboración">
+              {/* ── User card ───────────────────────────────── */}
+              <div className={`live-voice-meet-card live-voice-meet-card--user${state === 'LISTENING' && !isMuted && audioLevel > 0.08 ? ' is-speaking' : ''}`}>
+                <div className="live-voice-meet-card__nucleus">
+                  <HelixNucleus
+                    state={state === 'LISTENING' && !isMuted ? 'LISTENING' : 'IDLE'}
+                    audioLevel={state === 'LISTENING' && !isMuted ? audioLevel : 0}
+                    size={Math.min(180, nucleusSize * 0.44)}
+                    nucleusType="resonance"
+                    colorScheme="emerald"
+                  />
+                </div>
+                <strong>Tú</strong>
+                <small>{isMuted ? 'Silenciado' : 'En llamada'}</small>
+              </div>
+
+              {/* ── HELIX orchestrator card ─────────────────── */}
+              <button
+                type="button"
+                onClick={() => void selectSpeaker('helix', false)}
+                onDoubleClick={() => void selectSpeaker('helix', true)}
+                className={`live-voice-meet-card live-voice-meet-card--helix${activeSpeaker?.id === 'helix' ? ' is-speaking' : ''}${selectedSpeakerId === 'helix' ? ' is-selected' : ''}${selectedSpeakerId === 'helix' && directMode ? ' is-direct' : ''}`}
+                title={selectedSpeakerId === 'helix' && directMode ? 'Chat directo con HELIX (doble clic para volver a orquestar)' : 'Clic: hablar a través de HELIX · Doble clic: chat directo sin orquestación'}
+              >
+                <div className="live-voice-meet-card__nucleus">
+                  <HelixNucleus
+                    state={activeSpeaker?.id === 'helix'
+                      ? (state === 'SPEAKING' ? 'SPEAKING' : state === 'LISTENING' ? 'LISTENING' : state)
+                      : 'IDLE'}
+                    audioLevel={activeSpeaker?.id === 'helix' ? audioLevel : 0}
+                    size={Math.min(180, nucleusSize * 0.44)}
+                    nucleusType={nucleusType}
+                    colorScheme={colorScheme}
+                    accentColor="#ee6018"
+                  />
+                </div>
+                <strong>HELIX</strong>
+                <small>{selectedSpeakerId === 'helix' && directMode ? '⚡ Directo' : 'Orquestador'}</small>
+              </button>
+
+              {/* ── Collaboration member cards ───────────────── */}
+              {collaborationMembers.map((member, memberIdx) => {
+                const isSpeaking = activeSpeaker?.id === member.id
+                const isListening = state === 'LISTENING' && selectedSpeakerId === member.id
+                const memberNucleus = COLLAB_NUCLEI[memberIdx % COLLAB_NUCLEI.length]
+                const memberScheme = COLLAB_SCHEMES[memberIdx % COLLAB_SCHEMES.length]
+                const isSelectedDirect = selectedSpeakerId === member.id && directMode
+                return (
+                  <button
+                    type="button"
+                    key={member.id}
+                    onClick={() => void selectSpeaker(member.id, false)}
+                    onDoubleClick={() => void selectSpeaker(member.id, true)}
+                    className={`live-voice-meet-card${isSpeaking ? ' is-speaking' : ''}${isListening ? ' is-listening' : ''}${selectedSpeakerId === member.id ? ' is-selected' : ''}${isSelectedDirect ? ' is-direct' : ''}`}
+                    style={{ ['--speaker-color' as string]: member.color }}
+                    title={isSelectedDirect ? `Chat directo con ${member.name} · Doble clic para volver a orquestar` : `Clic: hablar con ${member.name} · Doble clic: chat directo sin orquestación`}
+                  >
+                    <div className="live-voice-meet-card__nucleus">
+                      <HelixNucleus
+                        state={isSpeaking
+                          ? 'SPEAKING'
+                          : isListening
+                            ? 'LISTENING'
+                            : 'IDLE'}
+                        audioLevel={isSpeaking ? audioLevel : isListening ? audioLevel * 0.6 : 0}
+                        size={Math.min(180, nucleusSize * 0.44)}
+                        nucleusType={memberNucleus}
+                        colorScheme={memberScheme}
+                        accentColor={member.color}
+                      />
+                    </div>
+                    <strong>{member.name}</strong>
+                    <small>{isSelectedDirect ? '⚡ Directo' : member.role}</small>
+                  </button>
+                )
+              })}
+            </div>
+
+            {messages.length > 0 && (
+              <aside className="live-voice-meet-feed" aria-label="Diálogo en tiempo real de la llamada">
+                {messages.slice(-8).map((item) => {
+                  const isUser = item.role === 'user'
+                  const kind = item.utteranceKind ?? 'response'
+                  const kindLabel = isUser
+                    ? 'Tú'
+                    : kind === 'cross_agent'
+                      ? `${item.speakerName ?? 'Agente'} → ${item.targetAgentName ?? item.targetAgentId ?? 'Equipo'}`
+                      : kind === 'failure_report'
+                        ? 'Reporte de fallo'
+                        : kind === 'question'
+                          ? 'Pregunta'
+                          : kind === 'task_update'
+                            ? 'Ejecución'
+                            : 'Respuesta'
+                  return (
+                    <div
+                      key={item.id}
+                      className={`live-voice-meet-turn live-voice-meet-turn--${isUser ? 'user' : kind}`}
+                      style={!isUser && item.speakerColor ? { ['--speaker-color' as string]: item.speakerColor } : undefined}
+                    >
+                      <div className="live-voice-meet-turn__meta">
+                        <strong>{isUser ? 'Tú' : (item.speakerName || 'HELIX')}</strong>
+                        <span className="live-voice-meet-turn__badge">{kindLabel}</span>
+                      </div>
+                      <p>{item.text}</p>
+                    </div>
+                  )
+                })}
+              </aside>
+            )}
+          </div>
+          )
+        ) : (
+          <div
+            className="live-voice-nucleus"
+          style={{ ['--speaker-color' as string]: activeSpeaker?.color || '#ee6018' }}
+            onDoubleClick={
+              isSuppressed ? () => void onSuppressionChange(false) : undefined
+            }
+          >
+          <HelixNucleus state={state} audioLevel={audioLevel} size={nucleusSize} accentColor={activeSpeaker?.color} nucleusType={nucleusType} colorScheme={colorScheme} />
+          </div>
+        )}
+
+        {activeSpeaker && (
+          <div className="live-voice-speaker-strip" style={{ ['--speaker-color' as string]: activeSpeaker.color }}>
+            <span className="live-voice-speaker-dot" />
+            <strong>{activeSpeaker.name}</strong>
+            {activeSpeaker.role && <span>{activeSpeaker.role}</span>}
+            <small>turno activo</small>
+          </div>
+        )}
+        {collaborationStatus && (
+          <div className="live-voice-collab-status" role="status">{collaborationStatus}</div>
+        )}
 
         {error && (
           <div className="live-voice-error-banner">
@@ -237,8 +560,22 @@ export const LiveVoice: React.FC<LiveVoiceProps> = ({
         </section>
       )}
 
+      {pendingQuestion && (
+        <section className="live-voice-confirmation-card" aria-live="polite">
+          <div className="live-voice-confirmation-title">Decisión requerida</div>
+          <div className="live-voice-confirmation-speech">{pendingQuestion.question}</div>
+          <div className="live-voice-confirmation-actions">
+            {pendingQuestion.options.filter((option) => !option.freeText).map((option) => (
+              <button key={option.key} type="button" onClick={() => void answerQuestion(option.key, option.label)}>
+                {option.key.toUpperCase()}. {option.label}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* ── Subtitles / Live Transcript Area ──────────────────── */}
-      {!pendingConfirmation && (
+      {!pendingConfirmation && !pendingQuestion && (
         <section className="live-voice-transcript-container" aria-live="polite">
           {transcript ? (
             <div className="live-voice-user-transcript">

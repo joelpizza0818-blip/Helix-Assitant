@@ -133,7 +133,7 @@ def test_desktop_control_request_bypasses_general_workflow_planner():
     messages = react_loop.execute.await_args.args[0]
     assert any(
         message.role == "system"
-        and "computer.desktop_control" in message.content
+        and "computer.runtime" in message.content
         and "browser_control" in message.content
         for message in messages
     )
@@ -728,7 +728,9 @@ def test_faster_whisper_transcribes_standard_wav_with_cpu_int8(monkeypatch, tmp_
     assert transcript == "Hola."
     assert captured["audio"].tolist() == [0.0, 0.5]
     assert captured["model_name"] == "base"
-    assert captured["model_options"] == {"device": "cpu", "compute_type": "int8"}
+    assert captured["model_options"]["device"] == "cpu"
+    assert captured["model_options"]["compute_type"] == "int8"
+    assert captured["model_options"]["cpu_threads"] >= 1
     assert captured["options"] == {"beam_size": 5, "language": "es"}
 
 
@@ -777,6 +779,8 @@ def test_faster_whisper_transcribes_live_pcm_without_a_temp_wav(monkeypatch):
         "temperature": 0.0,
         "condition_on_previous_text": False,
         "without_timestamps": True,
+        "word_timestamps": False,
+        "no_speech_threshold": 0.6,
         "vad_filter": False,
         "language": "es",
     }

@@ -344,6 +344,9 @@ export async function spawnAgentDaemon(port: number = 8765): Promise<{ success: 
         env: {
           ...process.env,
           HELIX_WS_TOKEN: token,
+          HELIX_BROWSER_EXTENSION_TOKEN:
+            process.env.HELIX_BROWSER_EXTENSION_TOKEN
+            || require('./ephemeral-browser-bridge').findOrCreateBrowserExtensionToken(),
           HELIX_DISABLE_CAMERA: '1',
           CAMERA_ENABLED: 'false',
           PYTHONUNBUFFERED: '1',

@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from datetime import datetime, timedelta, timezone
 import pytest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -91,8 +92,8 @@ def test_desktop_text_stream_publishes_incremental_deltas():
     ))
 
     on_text_delta = react_loop.execute.await_args.kwargs["on_text_delta"]
-    asyncio.run(on_text_delta("<think>Revisando "))
-    asyncio.run(on_text_delta("el contexto.</think>Respuesta final."))
+    asyncio.run(on_text_delta("Respuesta "))
+    asyncio.run(on_text_delta("final."))
 
     delta_events = [
         call.args[1]
@@ -100,8 +101,8 @@ def test_desktop_text_stream_publishes_incremental_deltas():
         if call.args[0] == "ORCHESTRATION_TEXT_DELTA"
     ]
     assert [event["delta"] for event in delta_events] == [
-        "<think>Revisando ",
-        "el contexto.</think>Respuesta final.",
+        "Respuesta ",
+        "final.",
     ]
     assert all(event["task_id"] == "task-stream" for event in delta_events)
 
@@ -1462,7 +1463,7 @@ def test_active_project_path_is_available_without_preloading_project_files(tmp_p
     assert file_content not in system_prompt
 
 
-def test_system_prompt_requests_thinking_block_and_agent_message_extracts_it():
+def test_system_prompt_forbids_thinking_markup_and_strips_legacy_output():
     react_loop = SimpleNamespace(execute=AsyncMock(return_value=ChatResponse(
         content="<think>Revisé el contexto disponible.</think>Respuesta final.",
         model="gpt-4o",
@@ -1488,8 +1489,8 @@ def test_system_prompt_requests_thinking_block_and_agent_message_extracts_it():
     ))
 
     system_prompt = react_loop.execute.await_args.args[0][0].content
-    assert "<think>...</think>" in system_prompt
-    assert "displayed separately as your thought process" in system_prompt
+    assert "Do not include private reasoning" in system_prompt
+    assert "<think>...</think>" not in system_prompt
 
     agent_messages = [
         call.args[1]
@@ -1497,7 +1498,7 @@ def test_system_prompt_requests_thinking_block_and_agent_message_extracts_it():
         if call.args[0] == "AGENT_MESSAGE"
     ]
     assert agent_messages
-    assert agent_messages[-1]["thinking"] == "Revisé el contexto disponible."
+    assert "thinking" not in agent_messages[-1]
     assert agent_messages[-1]["content"] == "Respuesta final."
 
 
@@ -1921,3 +1922,72 @@ def test_context_limit_failure_is_reported_as_a_task_size_issue_not_provider_fai
 
     assert "compactar el historial" in message
     assert "proveedores" not in message.lower()
+
+
+def test_short_followup_restores_history_from_another_conversation():
+    now = datetime.now(timezone.utc)
+    entries = [
+        SimpleNamespace(
+            content="Busca los tops de juegos actuales",
+            metadata={"conversation_id": "voice-old"},
+            created_at=now - timedelta(seconds=40),
+        ),
+        SimpleNamespace(
+            content="Ya tengo los resultados, ¿quieres que delegue el reporte?",
+            metadata={"conversation_id": "voice-old"},
+            created_at=now - timedelta(seconds=10),
+        ),
+    ]
+    prior_task = SimpleNamespace(
+        id="task-old",
+        context={"conversation_id": "voice-old"},
+        created_at=now - timedelta(seconds=40),
+    )
+    memory_manager = SimpleNamespace(
+        get_conversation_context=AsyncMock(return_value=entries)
+    )
+    agent = Agent.__new__(Agent)
+    agent.orchestrator = SimpleNamespace(memory_manager=memory_manager)
+    agent.task_manager = SimpleNamespace(
+        get_tasks=AsyncMock(return_value=[prior_task])
+    )
+
+    context = {"input_source": "text", "stream": True}
+    asyncio.run(agent._restore_followup_context(
+        {"text": "si", "conversation_id": "chat-new", "conversation_history": []},
+        context,
+        "si",
+    ))
+
+    assert context["continuation_conversation_id"] == "voice-old"
+    assert context["continuation_task_id"] == "task-old"
+    assert context["conversation_history"] == [
+        {"role": "user", "content": "Busca los tops de juegos actuales"},
+        {"role": "assistant", "content": "Ya tengo los resultados, ¿quieres que delegue el reporte?"},
+        {"role": "user", "content": "si"},
+    ]
+
+
+def test_delegation_context_includes_continuation_tool_evidence():
+    from services.agent.core.react_loop import ReActLoop
+
+    loop = ReActLoop.__new__(ReActLoop)
+    loop._task_tool_evidence = {
+        "research-task": ["browser_control: Top 1 es Creep (https://example.test)"]
+    }
+    context = loop._delegation_context(
+        {"_helix_continuation_task_id": "research-task"},
+        [
+            ChatMessage(role="user", content="Busca los tops"),
+            ChatMessage(role="assistant", content="Ya tengo los resultados"),
+            ChatMessage(role="user", content="si"),
+        ],
+        "si",
+        "new-task",
+    )
+
+    assert context["tool_evidence"] == [
+        "browser_control: Top 1 es Creep (https://example.test)"
+    ]
+    assert context["conversation_history"][0]["content"] == "Busca los tops"
+    assert context["goal"] is None

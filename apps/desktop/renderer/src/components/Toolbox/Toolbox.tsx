@@ -24,6 +24,7 @@ import AdminSection from './sections/AdminSection'
 import ProfilesSection from './sections/ProfilesSection'
 import CapabilitiesSection from './sections/CapabilitiesSection'
 import MobileSection from './sections/MobileSection'
+import ExperimentalSection from './sections/ExperimentalSection'
 import PluginsSection from './sections/PluginsSection'
 import CommunitySection from './sections/CommunitySection'
 import {
@@ -101,6 +102,7 @@ type Section =
   | 'admin'
   | 'capabilities'
   | 'mobile'
+  | 'experimental'
 
 interface NavItem {
   id: Section
@@ -133,6 +135,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'updates', category: 'Operations', label: 'Updates', keywords: 'installer version check update nsis', icon: <NavIcon d="M20 7v5h-5M4 17v-5h5m-3.5-3A7 7 0 0 1 18 6l2 2M4 16l2 2a7 7 0 0 0 12.5-3" /> },
   { id: 'admin', category: 'Operations', label: 'Admin Logs', keywords: 'logs streaming diagnostics errors buffer ring', icon: <NavIcon d="M12 2l8 4v5c0 5-3.5 9-8 11-4.5-2-8-6-8-11V6l8-4zm0 6v5m0 3h.01" /> },
   { id: 'mobile', category: 'Operations', label: 'Vincular móvil', keywords: 'mobile phone android ios ssh websocket pairing remote control', icon: <NavIcon d="M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm3 17h4" /> },
+  { id: 'experimental', category: 'Operations', label: 'Experimental', keywords: 'experimental tool routing motor v1 v2 capabilities tools', icon: <NavIcon d="M9 3h6m-5 0v6.5L5 19a2 2 0 0 0 1.7 3h10.6A2 2 0 0 0 19 19l-5-9.5V3m-7 13h10" /> },
   { id: 'community', category: 'Community', label: 'Community', keywords: 'marketplace creator public plugins skills publish review', icon: <NavIcon d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2m6-10a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm7-3v6m-3-3h6" /> },
 ]
 
@@ -507,7 +510,7 @@ export default function Toolbox() {
                   models={models}
                   settings={settings}
                   onSave={saveOtherSettings}
-                  onRefresh={() => { loadProviders(); loadModels(); void loadSettings() }}
+                  onRefresh={() => { loadProviders(); loadModels(); }}
                 />
               )}
               {activeSection === 'model-store' && (
@@ -558,6 +561,9 @@ export default function Toolbox() {
               {activeSection === 'browser-companion' && <BrowserExtensionSection />}
               {activeSection === 'updates' && <UpdateSection />}
               {activeSection === 'capabilities' && <CapabilitiesSection />}
+              {activeSection === 'experimental' && (
+                <ExperimentalSection settings={settings} onSave={saveOtherSettings} />
+              )}
               {activeSection === 'mobile' && <MobileSection />}
               {activeSection === 'profiles' && (
                 <ProfilesSection

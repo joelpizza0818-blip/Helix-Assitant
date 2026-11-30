@@ -5,12 +5,12 @@ import platform
 import re
 
 try:
-    from services.agent.ai.base_provider import ChatMessage
+    from services.agent.ai.base_provider import ChatMessage, AgentError
     from services.agent.core.orchestrator_content import compact_conversation_history as _compact_conversation_history
     from services.agent.core.runtime_context import describe_runtime_os
     from services.agent.perception.screen_observation_policy import screen_observation_scope
 except ImportError:
-    from ai.base_provider import ChatMessage
+    from ai.base_provider import ChatMessage, AgentError
     from core.orchestrator_content import compact_conversation_history as _compact_conversation_history
     from core.runtime_context import describe_runtime_os
     from perception.screen_observation_policy import screen_observation_scope
@@ -174,16 +174,83 @@ _OS_QUERY_INTENT = re.compile(
     r"|\b(?:qué|que)\s+versión\s+de\s+windows\s+tengo\b",
     re.IGNORECASE,
 )
+import re as _re
+
+
+def _extract_retry_delay(text: str) -> str:
+    """Extract a human-readable retry delay from a provider error message."""
+    if not text:
+        return ""
+    lowered = text.lower()
+    # OpenCode / Google style: "Please retry in 10h55m32.605876906s."
+    match = _re.search(r"retry in\s+(\d+)h(\d+)m(\d+(?:\.\d+)?)s", lowered)
+    if match:
+        h, m, s = match.group(1), match.group(2), match.group(3)
+        parts = []
+        if int(h) > 0:
+            parts.append(f"{h} h")
+        if int(m) > 0:
+            parts.append(f"{m} min")
+        if int(float(s)) > 0:
+            parts.append(f"{int(float(s))} s")
+        return " ".join(parts) if parts else f"{h}h{m}m{s}s"
+    match = _re.search(r"retry in\s+(\d+)m(\d+(?:\.\d+)?)s", lowered)
+    if match:
+        m, s = match.group(1), match.group(2)
+        parts = []
+        if int(m) > 0:
+            parts.append(f"{m} min")
+        if int(float(s)) > 0:
+            parts.append(f"{int(float(s))} s")
+        return " ".join(parts) if parts else f"{m}m{s}s"
+    match = _re.search(r"retry in\s+(\d+(?:\.\d+)?)s", lowered)
+    if match:
+        return f"{int(float(match.group(1)))} s"
+    # "Espera ~10526s." / "Espera ~5s."
+    match = _re.search(r"espera\s*~?\s*(\d+(?:\.\d+)?)s", lowered)
+    if match:
+        seconds = int(float(match.group(1)))
+        if seconds >= 3600:
+            return f"{seconds // 3600} h {(seconds % 3600) // 60} min"
+        if seconds >= 60:
+            return f"{seconds // 60} min {seconds % 60} s"
+        return f"{seconds} s"
+    # OpenAI style: "Please retry in 60 seconds." or "retry after 60 seconds"
+    match = _re.search(r"retry (?:in|after)\s+(\d+)\s*seconds?", lowered)
+    if match:
+        seconds = int(match.group(1))
+        if seconds >= 3600:
+            return f"{seconds // 3600} h {(seconds % 3600) // 60} min"
+        if seconds >= 60:
+            return f"{seconds // 60} min {seconds % 60} s"
+        return f"{seconds} s"
+    return ""
+
+
 def _conversation_failure_message(error: Exception) -> str:
     """Expose safe, actionable provider failures without leaking credentials."""
     code = getattr(error, "code", "") or ""
     detail = f"{code} {error}".upper()
-    if "QUOTA_EXCEEDED" in detail or "RESOURCE_EXHAUSTED" in detail:
-        return (
+    retry_hint = _extract_retry_delay(str(error))
+
+    if (
+        ("QUOTA_EXCEEDED" in detail
+        or "RESOURCE_EXHAUSTED" in detail
+        or "QUOTA" in detail
+        or "EXCEEDED" in detail
+        or "LIMIT REACHED" in detail
+        or "FREE USAGE" in detail)
+        and "CONTEXT_LENGTH_EXCEEDED" not in detail
+        and "PROMPT_TOO_LONG" not in detail
+    ):
+        base = (
             "La cuota del proveedor de IA está agotada. La clave es válida, "
             "pero el proveedor rechazó esta solicitud por límite de uso. "
-            "Cambia de proveedor o clave, o espera a que se renueve la cuota."
+            "Cambia de proveedor o clave"
         )
+        if retry_hint:
+            return base + ", o espera " + retry_hint + " a que se renueve la cuota."
+        return base + ", o espera a que se renueve la cuota."
     if "BILLING_EXHAUSTED" in detail:
         return (
             "La facturación del proveedor de IA está agotada o deshabilitada. "
@@ -199,11 +266,16 @@ def _conversation_failure_message(error: Exception) -> str:
             "HELIX no pudo conectar con el proveedor de IA y agotó las alternativas. "
             "Revisa tu conexión e inténtalo de nuevo."
         )
-    if "RATE_LIMIT" in detail:
-        return (
-            "Los proveedores de IA están limitando las solicitudes. Espera un momento "
-            "o selecciona otro modelo."
-        )
+    if (
+        "RATE_LIMIT" in detail
+        or "RATE LIMIT" in detail
+        or "TOO MANY REQUESTS" in detail
+        or "429" in detail
+    ):
+        base = "Los proveedores de IA están limitando las solicitudes."
+        if retry_hint:
+            return base + " Espera " + retry_hint + " o selecciona otro modelo."
+        return base + " Espera un momento o selecciona otro modelo."
     if "MODEL_TEMPORARILY_UNAVAILABLE" in detail:
         return (
             "Los modelos disponibles están temporalmente saturados. Espera un momento "
@@ -242,11 +314,18 @@ def _conversation_failure_message(error: Exception) -> str:
             "haberse ejecutado, así que verifica su resultado antes de reintentar. "
             "Comprueba el almacén seguro de credenciales del sistema."
         )
+    # Keyless providers (and others) already produce user-facing Spanish messages
+    # in AgentError.message. Surface them instead of a generic placeholder so
+    # the user can act on the real cause (quota, image input, etc.), but only
+    # when the error is a known AgentError (safe, no internal details).
+    if isinstance(error, AgentError):
+        message = getattr(error, "message", None)
+        if isinstance(message, str) and message.strip():
+            return message.strip()
     return (
         "HELIX no pudo obtener una respuesta de los proveedores configurados. "
         "Comprueba tu conexión y que el modelo seleccionado esté disponible; "
-        "si continúa, prueba otro modelo o proveedor. No se muestran detalles "
-        "técnicos en el chat."
+        "si continúa, prueba otro modelo o proveedor."
     )
 
 
@@ -258,7 +337,39 @@ def _should_observe_screen(enabled: bool, description: str) -> bool:
         _SCREEN_OBSERVATION_INTENT.search(description)
         or _SCREEN_ACTION_INTENT.search(description)
         or _REQUESTED_DESKTOP_ACTION.search(description)
+        or _DESKTOP_CONTROL_TOOL_REQUIRED.search(description)
     )
+
+
+_SEQUENCING_CONNECTOR_RE = re.compile(
+    r"\b(?:y\s+luego|luego|despu[eé]s|finalmente|por\s+[uú]ltimo|and\s+then|then|afterwards|finally)\b",
+    re.IGNORECASE,
+)
+
+
+def _matches_desktop_control_intent(description: str) -> bool:
+    return bool(
+        _DESKTOP_CONTROL_TOOL_REQUIRED.search(description)
+        or _SCREEN_ACTION_INTENT.search(description)
+        or _REQUESTED_DESKTOP_ACTION.search(description)
+    )
+
+
+def _has_explicit_desktop_control_intent(enabled: bool, description: str) -> bool:
+    """Return True when the user explicitly requested desktop control / computer use."""
+    if not enabled or _METALINGUISTIC_INTENT.search(description):
+        return False
+    return _matches_desktop_control_intent(description)
+
+
+def _is_deferred_desktop_control_request(description: str) -> bool:
+    """Return True when desktop control is sequenced after a non-desktop stage."""
+    for match in _SEQUENCING_CONNECTOR_RE.finditer(description):
+        prefix = description[: match.start()].strip()
+        suffix = description[match.end() :].strip()
+        if prefix and suffix and not _matches_desktop_control_intent(prefix) and _matches_desktop_control_intent(suffix):
+            return True
+    return False
 
 
 def _should_control_desktop(enabled: bool, description: str) -> bool:
@@ -272,13 +383,10 @@ def _should_control_desktop(enabled: bool, description: str) -> bool:
 
 
 def _requires_desktop_control_tool(enabled: bool, description: str) -> bool:
-    """Identify tasks that must stay on the dedicated desktop-control tool."""
-    if not enabled or _METALINGUISTIC_INTENT.search(description):
+    """Identify tasks that must start and stay on the dedicated desktop-control tool."""
+    if not _has_explicit_desktop_control_intent(enabled, description):
         return False
-    return bool(
-        _DESKTOP_CONTROL_TOOL_REQUIRED.search(description)
-        or _should_control_desktop(enabled, description)
-    )
+    return not _is_deferred_desktop_control_request(description)
 
 
 async def _append_requested_screen_observation(

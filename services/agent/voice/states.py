@@ -61,6 +61,7 @@ _ALLOWED: Dict[VoiceState, Set[VoiceState]] = {
     VoiceState.LISTENING: {
         VoiceState.PROCESSING,
         VoiceState.THINKING,
+        VoiceState.SPEAKING,
         VoiceState.MUTED,
         VoiceState.INTERRUPTED,
         VoiceState.IDLE,

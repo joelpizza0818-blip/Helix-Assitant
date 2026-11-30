@@ -5,17 +5,24 @@ export function getUserFacingError(error: unknown, fallback: string): string {
       ? error.toLowerCase()
       : ''
 
-  if (/docker cli is not installed|docker.*not recognized|docker.*not found/.test(detail)) {
-    return 'Instala Docker Desktop y vuelve a iniciar HELIX para preparar el escritorio aislado.'
+  // Keyless providers (GitHub Copilot, OpenCode, Claude Code, Codex)
+  if (/slow_down|slow down/.test(detail)) {
+    return 'GitHub pidió reducir la frecuencia de comprobación. HELIX esperará el intervalo indicado y volverá a intentarlo automáticamente.'
   }
-  if (/docker desktop.*engine is not running|failed to connect to the docker api|docker daemon is not running/.test(detail)) {
-    return 'Inicia Docker Desktop y espera a que el motor de contenedores Linux esté listo; después, vuelve a intentarlo.'
+  if (/unknown_flow|device code.*(expired|expiró)|código caducó|codigo caduco/.test(detail)) {
+    return 'La solicitud de inicio de sesión caducó o ya no está activa. Genera un código nuevo para continuar.'
   }
-  if (/container named .* already exists|named container.*already exists/.test(detail)) {
-    return 'Ya existe un contenedor con el nombre reservado para HELIX y no se modificó. Revisa ese contenedor antes de volver a intentarlo.'
+  if (/model_not_supported|requested model is not supported|no incluye el modelo/.test(detail)) {
+    return 'Tu suscripción no incluye ese modelo. HELIX probará automáticamente con uno compatible; si persiste, elige otro modelo en el selector.'
   }
-  if (/invalid loopback desktop port|invalid desktop port/.test(detail)) {
-    return 'Docker no pudo asignar un puerto local seguro al escritorio aislado. Reinicia Docker Desktop e inténtalo de nuevo.'
+  if (/opencode.*(not installed|no está instalado|no esta instalado)|opencode-ai/.test(detail)) {
+    return 'OpenCode no está instalado. Instálalo con: npm install -g opencode-ai y vuelve a intentarlo.'
+  }
+  if (/claude code.*(bridge|puente)|claude_code_api_url/.test(detail)) {
+    return 'Claude Code no expone una API HTTP. Configura un puente OpenAI-compatible y define CLAUDE_CODE_API_URL, o usa Copilot/Codex.'
+  }
+  if (/insufficient permissions|api\.model\.read|plan.*(chatgpt|codex).*(no|sin)/.test(detail)) {
+    return 'La cuenta de OpenAI no tiene permisos para esta operación. Abre Codex Desktop e inicia sesión de nuevo o usa otro proveedor.'
   }
   if (/timeout|timed ?out|deadline exceeded/.test(detail)) {
     return 'La operación tardó demasiado. Comprueba tu conexión e inténtalo de nuevo.'

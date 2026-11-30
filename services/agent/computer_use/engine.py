@@ -387,16 +387,49 @@ class ComputerUseEngine:
             "content_is_untrusted": True,
         }
 
+    def _resolve_record_with_refresh(
+        self,
+        backend: PlatformBackend,
+        element_id: str,
+        window_id: str | None = None,
+    ) -> ElementRecord:
+        try:
+            return backend.store.record(element_id)
+        except (ElementNotFound, ElementStale):
+            retired = backend.store.last_known_record(element_id)
+            target_window = window_id or (retired.window_id if retired is not None else None)
+            if not target_window:
+                raise
+            if retired is not None and window_id and window_id != retired.window_id:
+                raise ElementStale(
+                    "La ventana indicada no coincide con la del elemento; "
+                    "inspecciona de nuevo."
+                )
+            backend.observe(target_window)
+            try:
+                return backend.store.record(element_id)
+            except (ElementNotFound, ElementStale):
+                if retired is not None:
+                    candidates = backend.store.records_for(target_window)
+                    for cand in candidates:
+                        if (
+                            cand.role == retired.role
+                            and cand.name == retired.name
+                            and (not retired.automation_id or cand.automation_id == retired.automation_id)
+                        ):
+                            return cand
+                raise
+
     def element_properties(self, element_id: str) -> dict[str, Any]:
         backend = self.backend()
-        record = backend.store.record(element_id)
-        element = backend.element(element_id) or backend.element_state(record)
+        record = self._resolve_record_with_refresh(backend, element_id)
+        element = backend.element(record.element_id) or backend.element_state(record)
         if element is None:
             # La instantánea existe pero el control ya no es legible: se
             # reconstruye una vez el árbol de su ventana.
             try:
                 backend.observe(record.window_id)
-                element = backend.element(element_id)
+                element = backend.element(record.element_id)
             except Exception:
                 element = None
         if element is None:
@@ -431,7 +464,9 @@ class ComputerUseEngine:
 
         record: ElementRecord | None = None
         if request.element_id:
-            record = backend.store.record(request.element_id)
+            record = self._resolve_record_with_refresh(
+                backend, request.element_id, window_id=request.window_id
+            )
         window_id = request.window_id or (record.window_id if record else None)
         if record is not None and request.window_id and request.window_id != record.window_id:
             raise ElementStale(
@@ -439,7 +474,7 @@ class ComputerUseEngine:
                 "inspecciona de nuevo."
             )
         window = backend.get_window(window_id) if window_id else None
-        element = backend.element(request.element_id) if request.element_id else None
+        element = backend.element(record.element_id) if record is not None else None
         decision = self.policy.evaluate(
             window,
             element,
@@ -477,6 +512,19 @@ class ComputerUseEngine:
             element_id=request.element_id,
             text=request.text,
         )
+        if (
+            request.expectation is None
+            and request.kind in {ActionKind.CLICK, ActionKind.DOUBLE_CLICK}
+            and record is not None
+            and str(record.role or "").strip().casefold()
+            in {"edit", "document", "richedit", "text", "combobox", "textbox"}
+        ):
+            expectation = Expectation(
+                kind="element_focused",
+                element_id=record.element_id,
+                timeout_s=expectation.timeout_s,
+                poll_s=expectation.poll_s,
+            )
         need_capture = expectation.kind in {"screen_changed", "text_visible"}
         baseline = self._probe(
             window_id,
@@ -498,19 +546,58 @@ class ComputerUseEngine:
         except (TaskCancelled, StepBudgetExceeded, UnsafeAction, ConfirmationRequired):
             raise
         except ComputerUseError as error:
-            result = self._failure_result(
-                request,
-                window,
-                element,
-                mechanism=capability.mechanism,
-                message=str(error),
-                warnings=warnings,
-                selection_reason=selection_reason,
-                decision=decision,
-                started=started,
-            )
-            self._audit(request, result, decision, record)
-            return result
+            # Si la vía semántica falla en tiempo de ejecución (p. ej. PatternUnavailable
+            # por COMError en DoDefaultAction) y el usuario autorizó entrada física,
+            # intentar automáticamente el siguiente mecanismo disponible.
+            fallback_execution = None
+            if (
+                capability.mechanism is Mechanism.ACCESSIBILITY
+                and allow_physical
+                and len(available) > 1
+            ):
+                remaining = set(available) - {Mechanism.ACCESSIBILITY}
+                try:
+                    fb_cap, fb_reason = select_mechanism(
+                        self.platform(),
+                        request.kind,
+                        remaining,
+                        allow_physical_input=allow_physical,
+                        allow_pid_targeted_events=getattr(
+                            backend, "allow_pid_targeted_events", False
+                        ),
+                    )
+                    fallback_execution = backend.execute(
+                        request,
+                        fb_cap.mechanism,
+                        record,
+                        allow_physical_input=allow_physical,
+                        cancelled=lambda: token.cancelled,
+                    )
+                    warnings.append(
+                        f"Respaldo automático desde accesibilidad a {fb_cap.mechanism.value}: {error}"
+                    )
+                    capability = fb_cap
+                    selection_reason = f"{fb_reason} (fallback tras fallo UIA)"
+                except (TaskCancelled, StepBudgetExceeded, UnsafeAction, ConfirmationRequired):
+                    raise
+                except ComputerUseError:
+                    fallback_execution = None
+            if fallback_execution is not None:
+                execution = fallback_execution
+            else:
+                result = self._failure_result(
+                    request,
+                    window,
+                    element,
+                    mechanism=capability.mechanism,
+                    message=str(error),
+                    warnings=warnings,
+                    selection_reason=selection_reason,
+                    decision=decision,
+                    started=started,
+                )
+                self._audit(request, result, decision, record)
+                return result
 
         verification: VerificationResult | None = None
         outcome = ActionOutcome.UNVERIFIABLE
@@ -538,6 +625,30 @@ class ComputerUseEngine:
             except TaskCancelled:
                 raise
             outcome = verification.outcome
+            if (
+                outcome is ActionOutcome.FAILED
+                and request.expectation is None
+                and request.kind in _CLICK_ACTIONS
+                and record is not None
+            ):
+                focused_id = verification.observed.get("focused_element_id")
+                gained_focus = execution.focus_changed or focused_id == record.element_id
+                if not gained_focus:
+                    try:
+                        state_now = backend.element_state(record)
+                        gained_focus = bool(state_now and state_now.focused)
+                    except Exception:
+                        gained_focus = False
+                if gained_focus:
+                    outcome = ActionOutcome.VERIFIED
+                    verification = VerificationResult(
+                        outcome=ActionOutcome.VERIFIED,
+                        reason="el elemento recibió el foco tras el clic",
+                        expectation=verification.expectation,
+                        observed=verification.observed,
+                        attempts=verification.attempts,
+                        elapsed_ms=verification.elapsed_ms,
+                    )
         else:
             outcome = ActionOutcome.FAILED
 

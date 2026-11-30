@@ -1,4 +1,9 @@
-"""Tests for on-demand ReAct integration of desktop control."""
+"""Tests for the legacy ``computer.desktop_control`` alias.
+
+The isolated Docker desktop and its preview were removed. The alias now only
+translates legacy ``host_*`` actions to the unified Computer Use Runtime and
+rejects every ``guest_*`` action with an explicit error.
+"""
 
 from pathlib import Path
 from typing import Any
@@ -7,479 +12,218 @@ import pytest
 
 from services.agent.ai.google_provider import GoogleProvider
 from services.agent.core.orchestrator import _should_observe_screen
-from services.agent.core.react_loop import ReActLoop
 from services.agent.core.tool_registry import ToolRegistry
-from services.agent.desktop_control.guest.client import GuestDesktopUnavailable
-from services.agent.security.permission_manager import (
-    PermissionManager,
-    PermissionMode,
+from services.agent.tools import computer_runtime_tool as runtime_module
+from services.agent.tools import desktop_control_tool as desktop_module
+from services.agent.tools.computer_runtime_tool import (
+    ComputerRuntimeTool,
+    _desktop_control_session_authorized,
 )
 from services.agent.tools.desktop_control_tool import DesktopControlTool
 
 
-class FakeGuestClient:
-    def __init__(self, configured: bool = True) -> None:
-        self.calls: list[dict[str, Any]] = []
-        self.configured = configured
-
-    def is_configured(self) -> bool:
-        return self.configured
-
-    async def execute(self, action: str, **parameters: Any) -> dict[str, Any]:
-        self.calls.append({"action": action, **parameters})
-        if action == "screenshot":
-            return {
-                "screenshot_bytes": b"guest-frame",
-                "capture_source": "docker_guest",
-                "desktop_backend": "docker_guest",
-                "virtual_cursor": {"x": 0.3, "y": 0.4, "visible": True},
-            }
-        return {"action": action}
-
-
-class FakeHostClient:
+class FakeRuntime:
     def __init__(self) -> None:
-        self.calls: list[dict[str, Any]] = []
-        self.settings: dict[str, Any] = {}
+        self.perform_requests: list[dict[str, Any]] = []
+        self.launches: list[str] = []
+        self.directory_queries: list[tuple[str, int]] = []
+        self.opened_paths: list[str] = []
+        self.screenshots = 0
+        self.window_queries = 0
+        self.cancelled = 0
 
-    def configure(self, settings: dict[str, Any]) -> None:
-        self.settings = dict(settings)
+    def set_allowed_commands(self, commands: tuple[str, ...]) -> None:
+        self.allowed_commands = commands
 
-    async def execute(self, action: str, **parameters: Any) -> dict[str, Any]:
-        self.calls.append({"action": action, **parameters})
-        if action == "windows":
-            return {"windows": [{"window_handle": 42, "title": "Editor"}]}
-        if action == "screenshot":
-            return {
-                "screenshot_bytes": b"host-frame",
-                "capture_source": "windows_host",
-                "desktop_backend": "windows_host",
-                "window_handle": parameters["window_handle"],
-                "window_title": "Editor",
-            }
-        if action == "observe_ui":
-            return {
-                "window_handle": parameters["window_handle"],
-                "window_title": "Editor",
-                "capture_source": "windows_host",
-                "desktop_backend": "windows_host",
-            }
-        return {
-            "action": action,
-            "capture_source": "windows_host",
-            "desktop_backend": "windows_host",
-        }
+    def perform(self, request: dict[str, Any]) -> Any:
+        self.perform_requests.append(dict(request))
+
+        class _Result:
+            ok = True
+
+            def to_dict(self) -> dict[str, Any]:
+                return {"ok": True, "status": "verified", "action": request.get("action")}
+
+        return _Result()
+
+    def launch_application(self, application: str) -> dict[str, Any]:
+        self.launches.append(application)
+        return {"ok": True, "launched": True, "application": application}
+
+    def list_windows(self, limit: int = 40) -> dict[str, Any]:
+        self.window_queries += 1
+        return {"ok": True, "windows": [], "count": 0}
+
+    def list_directory(self, path: str, limit: int = 200) -> dict[str, Any]:
+        self.directory_queries.append((path, limit))
+        return {"ok": True, "path": path, "entries": []}
+
+    def open_path(self, path: str) -> dict[str, Any]:
+        self.opened_paths.append(path)
+        return {"ok": True, "opened": True, "path": path}
+
+    def screenshot(self, *, base64_png: bool = True) -> dict[str, Any]:
+        self.screenshots += 1
+        return {"image": "base64", "screenshot_bytes": b"frame", "mime_type": "image/png"}
+
+    def status(self) -> dict[str, Any]:
+        return {"state": "observing", "active": True}
+
+    def start(self, **_kwargs: Any) -> dict[str, Any]:
+        return {"state": "observing", "active": True}
+
+    def stop(self, _reason: str = "") -> dict[str, Any]:
+        return {"state": "idle", "active": False}
+
+    def cancel_action(self, _reason: str = "") -> dict[str, Any]:
+        self.cancelled += 1
+        return {"state": "observing", "active": True}
+
+    def ocr(self) -> dict[str, Any]:
+        return {"elements": []}
+
+    def accessibility_tree(self, hwnd: int = 0) -> dict[str, Any]:
+        return {"elements": [], "hwnd": hwnd}
 
 
-def test_desktop_tool_validates_action_and_requires_a_typing_target():
-    tool = DesktopControlTool(FakeGuestClient())
+@pytest.fixture()
+def fake_runtime(monkeypatch: pytest.MonkeyPatch) -> FakeRuntime:
+    runtime = FakeRuntime()
+    monkeypatch.setattr(desktop_module, "get_runtime", lambda: runtime)
+    return runtime
 
+
+def test_alias_validates_known_actions_only():
+    tool = DesktopControlTool()
+
+    assert tool.validate_params({"action": "left_click", "x": 10, "y": 20})
+    assert tool.validate_params({"action": "list_windows"})
+    assert tool.validate_params({"action": "launch", "application": "Mi Aplicación"})
+    assert tool.validate_params({"action": "list_directory", "path": r"C:\Datos\Proyectos"})
+    assert tool.validate_params({"action": "open_path", "path": r"C:\Datos\informe.pdf"})
+    assert tool.validate_params({"action": "guest_click", "x": 10, "y": 20})
     assert not tool.validate_params({"action": "click_element", "window_handle": 42})
     assert not tool.validate_params({"action": "capture_monitor"})
-    assert tool.validate_params({"action": "list_windows"})
-    assert tool.validate_params({"action": "guest_screenshot"})
-    assert not tool.validate_params({"action": "host_screenshot"})
-    assert tool.validate_params({"action": "host_screenshot", "window_handle": 42})
-    assert tool.validate_params({
-        "action": "guest_move",
-        "x": 10,
-        "y": 20,
-        "target_description": "Move cursor to the Save button",
-    })
-    assert tool.validate_params({
-        "action": "guest_click",
-        "x": 10,
-        "y": 20,
-        "target_description": "Open the settings menu",
-    })
-    assert not tool.validate_params({
-        "action": "guest_key",
-        "key": "ctrl+a; id",
-        "target_description": "Document editor",
-    })
-    assert not tool.validate_params({
-        "action": "guest_click",
-        "x": True,
-        "y": 20,
-        "target_description": "Open the settings menu",
-    })
+    assert not tool.validate_params({"action": "left_click", "unexpected": True})
 
 
 @pytest.mark.asyncio
-async def test_host_desktop_actions_attach_only_the_selected_window_preview():
-    host = FakeHostClient()
-    tool = DesktopControlTool(FakeGuestClient(), host)
-    tool.configure({
-        "computer_use_mode": "host",
-        "computer_use_host_consent": True,
-    })
+async def test_alias_rejects_guest_actions_with_explicit_error(fake_runtime: FakeRuntime):
+    tool = DesktopControlTool()
 
-    result = await tool.execute({
-        "action": "host_observe_ui",
-        "window_handle": 42,
-    })
-
-    assert result.success
-    assert result.output["_desktop_preview_frame"] == b"host-frame"
-    assert result.output["_desktop_preview_title"] == "Editor"
-    assert host.calls == [
-        {"action": "observe_ui", "window_handle": 42},
-        {"action": "screenshot", "window_handle": 42},
-    ]
-
-
-@pytest.mark.asyncio
-async def test_desktop_preview_publishes_guest_and_selected_host_window_frames():
-    class FakeEventBus:
-        def __init__(self) -> None:
-            self.events = []
-
-        async def publish(self, event_name, payload):
-            self.events.append((event_name, payload))
-
-    event_bus = FakeEventBus()
-    loop = type("Loop", (), {"event_bus": event_bus})()
-
-    host_output = {
-        "capture_source": "windows_host",
-        "window_title": "Editor",
-        "_desktop_preview_frame": b"host-frame",
-    }
-    await ReActLoop._publish_desktop_frame(
-        loop,
-        "7dbde734-e57d-4c8c-9c88-cb4bc61d7b6f",
-        host_output,
-    )
-    await ReActLoop._publish_desktop_frame(
-        loop,
-        "7dbde734-e57d-4c8c-9c88-cb4bc61d7b6f",
-        {
-            "capture_source": "docker_guest",
-            "screenshot_bytes": b"guest-frame",
-            "virtual_cursor": {"x": 0.4, "y": 0.7, "visible": True},
-        },
-    )
-
-    assert "_desktop_preview_frame" not in host_output
-    assert len(event_bus.events) == 2
-    host_event, host_payload = event_bus.events[0]
-    assert host_event == "DESKTOP_FRAME"
-    assert host_payload["source"] == "windows_host"
-    assert host_payload["window_title"] == "Editor"
-    assert host_payload["image_base64"] == "aG9zdC1mcmFtZQ=="
-    guest_event, guest_payload = event_bus.events[1]
-    assert guest_event == "DESKTOP_FRAME"
-    assert guest_payload["task_id"] == "7dbde734-e57d-4c8c-9c88-cb4bc61d7b6f"
-    assert guest_payload["mime_type"] == "image/jpeg"
-    assert guest_payload["source"] == "docker_guest"
-    assert guest_payload["image_base64"] == "Z3Vlc3QtZnJhbWU="
-    assert guest_payload["cursor"] == {"x": 0.4, "y": 0.7, "visible": True}
-
-
-@pytest.mark.asyncio
-async def test_desktop_preview_rejects_oversized_frames_and_invalid_cursor():
-    class FakeEventBus:
-        def __init__(self) -> None:
-            self.events = []
-
-        async def publish(self, event_name, payload):
-            self.events.append((event_name, payload))
-
-    event_bus = FakeEventBus()
-    loop = type("Loop", (), {"event_bus": event_bus})()
-
-    await ReActLoop._publish_desktop_frame(
-        loop,
-        "7dbde734-e57d-4c8c-9c88-cb4bc61d7b6f",
-        {
-            "capture_source": "docker_guest",
-            "screenshot_bytes": b"x" * 560_001,
-        },
-    )
-    await ReActLoop._publish_desktop_frame(
-        loop,
-        "7dbde734-e57d-4c8c-9c88-cb4bc61d7b6f",
-        {
-            "capture_source": "docker_guest",
-            "screenshot_bytes": b"guest-frame",
-            "virtual_cursor": {"x": 2.0, "y": 0.7, "visible": True},
-        },
-    )
-
-    assert len(event_bus.events) == 1
-    assert "cursor" not in event_bus.events[0][1]
-
-
-def test_desktop_tool_requires_confirmation_for_sensitive_targets():
-    tool = DesktopControlTool(FakeGuestClient())
-
-    assert tool.permission_level_for({
-        "action": "guest_click",
-        "x": 10,
-        "y": 20,
-        "target_description": "Send email",
-    }) == "SYSTEM"
-    assert tool.permission_level_for({
-        "action": "guest_launch",
-        "application": "org.example.App",
-    }) == "EXECUTE"
-    assert tool.permission_level_for({
-        "action": "guest_click",
-        "x": 10,
-        "y": 20,
-        "target_description": "Enviar mensaje",
-    }) == "SYSTEM"
-    assert tool.permission_level_for({
-        "action": "guest_type",
-        "text": "test",
-        "target_description": "Bank password field",
-    }) == "SYSTEM"
-
-    manager = PermissionManager(mode=PermissionMode.AUTO_APPROVE)
-    evaluation = manager.evaluate_risk(
-        tool.name,
-        {"action": "guest_click", "target_description": "Send email"},
-        tool.permission_level_for({
-            "action": "guest_click",
-            "target_description": "Send email",
-        }),
-    )
-    assert evaluation.requires_confirmation
-    assert evaluation.level.name == "SYSTEM"
-
-
-@pytest.mark.asyncio
-async def test_desktop_preflight_returns_guest_screenshot_without_host_access():
-    guest = FakeGuestClient()
-    tool = DesktopControlTool(guest)
-
-    result = await tool.execute({"action": "list_windows"})
-
-    assert result.success
-    assert result.output["screenshot_bytes"] == b"guest-frame"
-    assert result.output["capture_source"] == "docker_guest"
-    assert guest.calls == [{"action": "screenshot"}]
-
-
-@pytest.mark.asyncio
-async def test_guest_action_failure_is_not_replaced_by_host_control():
-    class MissingGuest:
-        def is_configured(self) -> bool:
-            return True
-
-        async def execute(self, *_args, **_kwargs):
-            raise RuntimeError("The Docker desktop session is not configured.")
-
-    tool = DesktopControlTool(MissingGuest(), FakeHostClient())
-
-    result = await tool.execute({"action": "list_windows"})
+    result = await tool.execute({"action": "guest_click", "x": 10, "y": 20})
 
     assert not result.success
-    assert "No other desktop backend was used" in result.error
+    assert "escritorio aislado" in result.error.lower()
+    assert result.output["desktop_backend"] == "windows_host"
+    assert fake_runtime.perform_requests == []
 
 
 @pytest.mark.asyncio
-async def test_host_mode_without_consent_uses_docker_for_default_actions():
-    host = FakeHostClient()
-    guest = FakeGuestClient()
-    tool = DesktopControlTool(guest, host)
-    tool.configure({"computer_use_mode": "host", "computer_use_host_consent": False})
-
-    result = await tool.execute({"action": "list_windows"})
-
-    assert result.success
-    assert result.output["desktop_backend"] == "docker_guest"
-    assert guest.calls == [{"action": "screenshot"}]
-    assert host.calls == []
-
-
-@pytest.mark.asyncio
-async def test_host_mode_without_consent_still_rejects_explicit_host_actions():
-    host = FakeHostClient()
-    tool = DesktopControlTool(FakeGuestClient(), host)
-    tool.configure({"computer_use_mode": "host", "computer_use_host_consent": False})
-
-    result = await tool.execute({"action": "host_screenshot", "window_handle": 42})
-
-    assert not result.success
-    assert "one-time explicit consent" in result.error
-    assert host.calls == []
-
-
-@pytest.mark.asyncio
-async def test_host_mode_without_consent_allows_explicit_docker_actions():
-    guest = FakeGuestClient()
-    host = FakeHostClient()
-    tool = DesktopControlTool(guest, host)
-    tool.configure({"computer_use_mode": "host", "computer_use_host_consent": False})
-
-    result = await tool.execute({"action": "guest_screenshot"})
-
-    assert result.success
-    assert result.output["desktop_backend"] == "docker_guest"
-    assert guest.calls == [{"action": "screenshot"}]
-    assert host.calls == []
-
-
-@pytest.mark.asyncio
-async def test_host_mode_controls_the_real_desktop_only_after_consent():
-    host = FakeHostClient()
-    tool = DesktopControlTool(FakeGuestClient(), host)
-    tool.configure({"computer_use_mode": "host", "computer_use_host_consent": True})
+async def test_alias_translates_host_click_to_runtime(fake_runtime: FakeRuntime):
+    tool = DesktopControlTool()
 
     result = await tool.execute({
         "action": "host_click",
         "x": 12,
         "y": 24,
-        "target_description": "Open the Start menu",
+        "target_description": "Abrir el menú Inicio",
     })
 
     assert result.success
     assert result.output["desktop_backend"] == "windows_host"
-    assert result.output["capture_source"] == "windows_host"
-    assert "screenshot_bytes" not in result.output
-    assert host.calls == [{"action": "click", "x": 12, "y": 24}]
-    assert "backend_note" not in result.output
-
-
-@pytest.mark.asyncio
-async def test_host_screenshot_requires_and_uses_a_selected_window():
-    host = FakeHostClient()
-    tool = DesktopControlTool(FakeGuestClient(), host)
-    tool.configure({"computer_use_mode": "host", "computer_use_host_consent": True})
-
-    result = await tool.execute({
-        "action": "host_screenshot",
-        "window_handle": 42,
-    })
-
-    assert result.success
-    assert result.output["screenshot_bytes"] == b"host-frame"
-    assert result.output["window_handle"] == 42
-    assert host.calls == [{"action": "screenshot", "window_handle": 42}]
-
-
-@pytest.mark.asyncio
-async def test_host_mode_rejects_guest_actions_instead_of_touching_the_host():
-    host = FakeHostClient()
-    tool = DesktopControlTool(FakeGuestClient(), host)
-    tool.configure({"computer_use_mode": "host", "computer_use_host_consent": True})
-
-    result = await tool.execute({
-        "action": "guest_click",
-        "x": 12,
-        "y": 24,
-        "target_description": "Click the guest desktop",
-    })
-
-    assert not result.success
-    assert host.calls == []
-
-
-@pytest.mark.asyncio
-async def test_auto_mode_prefers_the_host_when_host_consent_exists():
-    guest = FakeGuestClient(configured=True)
-    host = FakeHostClient()
-    tool = DesktopControlTool(guest, host)
-    tool.configure({"computer_use_mode": "auto", "computer_use_host_consent": True})
-
-    result = await tool.execute({"action": "list_windows"})
-
-    assert result.success
-    assert result.output["desktop_backend"] == "windows_host"
-    assert guest.calls == []
-    assert host.calls == [{"action": "windows"}]
-    assert "screenshot_bytes" not in result.output
-
-
-@pytest.mark.asyncio
-async def test_auto_mode_falls_back_to_consented_host_when_guest_is_unavailable():
-    class MissingGuest:
-        def is_configured(self) -> bool:
-            return False
-
-        async def execute(self, *_args, **_kwargs):
-            raise RuntimeError("The Docker desktop session is not configured.")
-
-    host = FakeHostClient()
-    tool = DesktopControlTool(MissingGuest(), host)
-    tool.configure({"computer_use_mode": "auto", "computer_use_host_consent": True})
-
-    result = await tool.execute({"action": "list_windows"})
-
-    assert result.success
-    assert result.output["desktop_backend"] == "windows_host"
-    assert host.calls == [{"action": "windows"}]
-    assert result.output["backend_note"] == "isolated_desktop_unavailable"
-
-
-@pytest.mark.asyncio
-async def test_auto_mode_without_consent_reports_docker_readiness_not_host_permission():
-    class MissingGuest:
-        def is_configured(self) -> bool:
-            return False
-
-        async def execute(self, *_args, **_kwargs):
-            raise GuestDesktopUnavailable("The Docker desktop session is not configured.")
-
-    host = FakeHostClient()
-    tool = DesktopControlTool(MissingGuest(), host)
-    tool.configure({"computer_use_mode": "auto", "computer_use_host_consent": False})
-
-    result = await tool.execute({"action": "list_windows"})
-
-    assert not result.success
-    assert "Docker desktop session is not configured" in result.error
-    assert result.output["desktop_backend"] == "docker_guest"
-    assert result.safe_to_retry
-    assert host.calls == []
-
-
-@pytest.mark.asyncio
-async def test_auto_mode_rejects_host_actions_without_consent():
-    host = FakeHostClient()
-    tool = DesktopControlTool(FakeGuestClient(configured=True), host)
-    tool.configure({"computer_use_mode": "auto", "computer_use_host_consent": False})
-
-    result = await tool.execute({"action": "host_screenshot", "window_handle": 42})
-
-    assert not result.success
-    assert "one-time explicit consent" in result.error
-    assert host.calls == []
-
-
-@pytest.mark.asyncio
-async def test_auto_mode_rejects_environment_override_without_consent():
-    host = FakeHostClient()
-    tool = DesktopControlTool(FakeGuestClient(configured=True), host)
-    tool.configure({"computer_use_mode": "auto", "computer_use_host_consent": False})
-
-    result = await tool.execute({"action": "list_windows", "environment": "windows_host"})
-
-    assert not result.success
-    assert "one-time explicit consent" in result.error
-    assert host.calls == []
-
-
-@pytest.mark.asyncio
-async def test_guest_mouse_action_returns_a_fresh_guest_frame():
-    guest = FakeGuestClient()
-    tool = DesktopControlTool(guest)
-
-    result = await tool.execute({
-        "action": "guest_move",
-        "x": 40,
-        "y": 50,
-        "target_description": "Move the cursor to the Save button",
-    })
-
-    assert result.success
-    assert result.output["screenshot_bytes"] == b"guest-frame"
-    assert result.output["capture_source"] == "docker_guest"
-    assert guest.calls == [
-        {"action": "move", "x": 40, "y": 50},
-        {"action": "screenshot"},
+    assert fake_runtime.perform_requests == [
+        {"action": "left_click", "coordinate": [12, 24], "target_text": "Abrir el menú Inicio"}
     ]
+
+
+@pytest.mark.asyncio
+async def test_alias_translates_host_windows_to_list_windows(fake_runtime: FakeRuntime):
+    tool = DesktopControlTool()
+
+    result = await tool.execute({"action": "host_windows"})
+
+    assert result.success
+    assert fake_runtime.window_queries == 1
+    assert result.output["desktop_backend"] == "windows_host"
+
+
+@pytest.mark.asyncio
+async def test_alias_launch_accepts_names_with_spaces(fake_runtime: FakeRuntime):
+    tool = DesktopControlTool()
+
+    result = await tool.execute({
+        "action": "launch",
+        "application": "Mi Aplicación",
+    })
+
+    assert result.success
+    assert fake_runtime.launches == ["Mi Aplicación"]
+
+
+@pytest.mark.asyncio
+async def test_alias_host_launch_maps_application(fake_runtime: FakeRuntime):
+    tool = DesktopControlTool()
+
+    result = await tool.execute({
+        "action": "host_launch",
+        "application": "Mi Aplicación",
+    })
+
+    assert result.success
+    assert fake_runtime.launches == ["Mi Aplicación"]
+
+
+@pytest.mark.asyncio
+async def test_alias_lists_and_opens_real_paths(fake_runtime: FakeRuntime):
+    tool = DesktopControlTool()
+    folder = r"C:\Datos\Proyectos"
+    document = r"C:\Datos\informe.pdf"
+
+    listed = await tool.execute({
+        "action": "host_list_directory",
+        "path": folder,
+        "limit": 25,
+    })
+    opened = await tool.execute({
+        "action": "host_open_path",
+        "path": document,
+    })
+
+    assert listed.success
+    assert opened.success
+    assert fake_runtime.directory_queries == [(folder, 25)]
+    assert fake_runtime.opened_paths == [document]
+
+
+@pytest.mark.asyncio
+async def test_alias_screenshot_does_not_expose_base64_text(fake_runtime: FakeRuntime):
+    tool = DesktopControlTool()
+
+    result = await tool.execute({"action": "host_screenshot"})
+
+    assert result.success
+    assert fake_runtime.screenshots == 1
+    assert "image" not in result.output
+    assert result.output["screenshot_bytes"] == b"frame"
+
+
+@pytest.mark.asyncio
+async def test_alias_cancel_active_delegates_to_runtime(fake_runtime: FakeRuntime):
+    tool = DesktopControlTool()
+
+    tool.cancel_active()
+
+    assert fake_runtime.cancelled == 1
+
+
+def test_alias_permission_levels():
+    tool = DesktopControlTool()
+
+    assert tool.permission_level_for({"action": "host_windows"}) == "READ_ONLY"
+    assert tool.permission_level_for({"action": "left_click"}) == "EXECUTE"
+    assert tool.permission_level_for({"action": "launch"}) == "SYSTEM"
+    assert tool.permission_level_for({"action": "type_text"}) == "SYSTEM"
 
 
 def test_native_tool_discovery_registers_desktop_control():
@@ -489,9 +233,8 @@ def test_native_tool_discovery_registers_desktop_control():
 
     tool = registry.get_tool("computer.desktop_control")
     assert isinstance(tool, DesktopControlTool)
-    assert "without it, use the isolated Docker desktop" in tool.description
-    assert "Direct host control requires prior user consent" in tool.description
-    assert "never attempt to bypass" in tool.description
+    assert "computer.runtime" in tool.description
+    assert "escritorio" in tool.description.lower()
 
 
 def test_desktop_tool_schema_is_accepted_by_google_function_declaration():
@@ -505,10 +248,11 @@ def test_desktop_tool_schema_is_accepted_by_google_function_declaration():
 
     assert converted[0].function_declarations[0].parameters is not None
     actions = schema["parameters"]["properties"]["action"]["enum"]
-    assert "guest_click" in actions
-    assert "guest_move" in actions
+    assert "left_click" in actions
+    assert "launch" in actions
+    assert "list_windows" in actions
     assert "host_click" in actions
-    assert "host_drag" in actions
+    assert "guest_click" in actions
     assert "click_element" not in actions
     assert "capture_monitor" not in actions
 
@@ -529,3 +273,63 @@ def test_compound_desktop_requests_enable_on_demand_observation(description):
 @pytest.mark.parametrize("description", ["Open Word", "Abre Word", "Tell me a joke"])
 def test_app_mentions_alone_do_not_enable_desktop_observation(description):
     assert not _should_observe_screen(True, description)
+
+
+def test_approved_session_marks_runtime_request_without_exposing_a_tool_param(monkeypatch):
+    fake = FakeRuntime()
+    monkeypatch.setattr(runtime_module, "get_runtime", lambda: fake)
+    tool = ComputerRuntimeTool()
+    params = {"action": "type_text", "text": "prueba"}
+
+    without_grant = tool._run(fake, "type_text", params)
+    assert without_grant["ok"] is True
+    assert "session_authorized" not in fake.perform_requests[-1]
+
+    token = _desktop_control_session_authorized.set(True)
+    try:
+        with_grant = tool._run(fake, "type_text", params)
+    finally:
+        _desktop_control_session_authorized.reset(token)
+    assert with_grant["ok"] is True
+    assert fake.perform_requests[-1]["session_authorized"] is True
+
+    # El modelo no puede concederse el permiso enviando el campo.
+    assert tool.validate_params({**params, "session_authorized": True}) is False
+
+
+@pytest.mark.asyncio
+async def test_alias_propagates_approved_session_grant_to_runtime(fake_runtime: FakeRuntime):
+    tool = DesktopControlTool()
+    params = {"action": "host_type", "text": "ENVIAR"}
+
+    token = _desktop_control_session_authorized.set(True)
+    try:
+        result = await tool.execute(params)
+    finally:
+        _desktop_control_session_authorized.reset(token)
+
+    assert result.success
+    assert fake_runtime.perform_requests[-1] == {
+        "action": "type_text",
+        "text": "ENVIAR",
+        "session_authorized": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_runtime_maps_public_hwnd_to_window_hwnd(monkeypatch):
+    fake = FakeRuntime()
+    monkeypatch.setattr(runtime_module, "get_runtime", lambda: fake)
+    tool = ComputerRuntimeTool()
+
+    result = await tool.execute({"action": "focus", "hwnd": 4242})
+
+    assert result.success
+    assert fake.perform_requests[-1]["window_hwnd"] == 4242
+    assert "hwnd" not in fake.perform_requests[-1]
+
+
+def test_uia_default_timeout_allows_full_desktop_scan():
+    from services.agent.computer_runtime.windows_uia import DotNetUIAClient
+
+    assert DotNetUIAClient().query_timeout_s >= 8.0

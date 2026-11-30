@@ -101,6 +101,32 @@ def test_desktop_bridge_pauses_and_resumes_a_regular_task(tmp_path):
     asyncio.run(run())
 
 
+def test_desktop_bridge_wakes_live_paused_task_without_duplicate_dispatch(tmp_path):
+    async def run():
+        manager = TaskManager(EventBus())
+        await manager.create_task("task-live", "Live task")
+        await manager.update_status("task-live", TaskStatus.RUNNING)
+        resumed = asyncio.Event()
+
+        async def wait_for_resume():
+            await manager.wait_if_paused("task-live")
+            resumed.set()
+
+        handle = asyncio.create_task(wait_for_resume())
+        await manager.register_task_handle("task-live", handle)
+        orchestrator = SimpleNamespace(execute_task=AsyncMock(), checkpoint_store=None)
+        handler = DesktopRequestHandler(
+            manager, None, None, None, tmp_path / "settings.json", orchestrator=orchestrator
+        )
+        await handler._dispatch_event("TASK_PAUSE", {"task_id": "task-live"})
+        await handler._dispatch_event("TASK_RESUME", {"task_id": "task-live"})
+        await asyncio.wait_for(resumed.wait(), timeout=1)
+        orchestrator.execute_task.assert_not_awaited()
+        await handle
+
+    asyncio.run(run())
+
+
 def test_desktop_bridge_resumes_a_workflow_from_its_checkpoint(tmp_path):
     async def run():
         manager = TaskManager(EventBus())

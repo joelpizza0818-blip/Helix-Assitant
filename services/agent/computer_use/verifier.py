@@ -68,7 +68,7 @@ def default_expectation(
         kind = "element_focused"
     elif action is ActionKind.READ_TEXT:
         kind = "none"
-    elif action is ActionKind.SCROLL:
+    elif action in {ActionKind.SCROLL, ActionKind.DRAG}:
         kind = "screen_changed"
     return Expectation(
         kind=kind,
@@ -211,7 +211,9 @@ def _matches(
         return False, "el valor del elemento todavía no coincide"
 
     if kind == "element_exists":
-        return current.element is not None, "el elemento no está presente"
+        if current.element is not None:
+            return True, "el elemento está presente"
+        return False, "el elemento no está presente"
 
     if kind == "element_focused":
         if current.focused_element_id and expectation.element_id:
@@ -225,37 +227,38 @@ def _matches(
     if kind == "tree_changed":
         if baseline.tree_digest is None or current.tree_digest is None:
             return False, "no hay huella del árbol para comparar"
-        return (
-            baseline.tree_digest != current.tree_digest,
-            "el árbol de accesibilidad cambió",
-        )
+        if baseline.tree_digest != current.tree_digest:
+            return True, "el árbol de accesibilidad cambió"
+        return False, "el árbol de accesibilidad no cambió"
 
     if kind == "screen_changed":
         if baseline.capture_digest is None or current.capture_digest is None:
             return False, "no hay huella de captura para comparar"
-        return (
-            baseline.capture_digest != current.capture_digest,
-            "la captura de la ventana cambió",
-        )
+        if baseline.capture_digest != current.capture_digest:
+            return True, "la captura de la ventana cambió"
+        return False, "la captura de la ventana no cambió"
 
     if kind == "text_visible":
         if current.text_found is None:
             return False, "el OCR no está disponible para confirmar el texto"
-        return bool(current.text_found), "el texto no aparece en la captura"
+        if current.text_found:
+            return True, "el texto es visible en la captura"
+        return False, "el texto no aparece en la captura"
 
     if kind == "window_title":
         title = (current.window_title or "").casefold()
         if not expected:
-            return bool(title), "la ventana tiene título"
-        return expected.casefold() in title, "el título de la ventana no coincide"
+            return (True, "la ventana tiene título") if title else (False, "la ventana no tiene título")
+        if expected.casefold() in title:
+            return True, "el título de la ventana coincide"
+        return False, "el título de la ventana no coincide"
 
     if kind == "window_changed":
         if not baseline.window_id or not current.window_id:
             return False, "no hay ventana para comparar"
-        return (
-            baseline.window_id != current.window_id,
-            "la ventana activa no cambió",
-        )
+        if baseline.window_id != current.window_id:
+            return True, "la ventana activa cambió"
+        return False, "la ventana activa no cambió"
 
     # Una condición desconocida no se puede verificar: se informa, no se finge.
     return False, f"condición de verificación desconocida ({kind})"

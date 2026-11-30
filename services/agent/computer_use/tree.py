@@ -236,6 +236,7 @@ class SnapshotStore:
         self._lock = threading.RLock()
         self._snapshots: dict[str, tuple[float, TreeSnapshot]] = {}
         self._records: dict[str, ElementRecord] = {}
+        self._retired_records: dict[str, ElementRecord] = {}
         self._generation: dict[str, int] = {}
 
     def put(
@@ -287,6 +288,10 @@ class SnapshotStore:
                 if record.window_id == window_id
             ]
 
+    def last_known_record(self, element_id: str) -> ElementRecord | None:
+        with self._lock:
+            return self._records.get(element_id) or self._retired_records.get(element_id)
+
     def invalidate_window(self, window_id: str) -> None:
         with self._lock:
             self._snapshots.pop(window_id, None)
@@ -296,11 +301,18 @@ class SnapshotStore:
                 if record.window_id == window_id
             ]
             for element_id in stale:
-                self._records.pop(element_id, None)
+                removed = self._records.pop(element_id, None)
+                if removed is not None:
+                    self._retired_records[element_id] = removed
+            if len(self._retired_records) > 512:
+                excess = len(self._retired_records) - 512
+                for key in list(self._retired_records.keys())[:excess]:
+                    self._retired_records.pop(key, None)
 
     def invalidate_all(self) -> None:
         with self._lock:
             self._snapshots.clear()
+            self._retired_records.update(self._records)
             self._records.clear()
             self._generation.clear()
 

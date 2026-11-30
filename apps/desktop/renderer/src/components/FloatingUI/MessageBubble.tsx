@@ -55,7 +55,7 @@ function ChevronDownIcon({ className }: { className?: string }) {
   )
 }
 
-function extractRawText(node: React.ReactNode): string {
+export function extractRawText(node: React.ReactNode): string {
   if (typeof node === 'string') return node
   if (typeof node === 'number') return String(node)
   if (!node) return ''
@@ -72,7 +72,7 @@ interface CodeBlockCardProps {
   children: React.ReactNode
 }
 
-function CodeBlockCard({ language, rawCode, children }: CodeBlockCardProps) {
+export function CodeBlockCard({ language, rawCode, children }: CodeBlockCardProps) {
   const [copied, setCopied] = useState(false)
   const [isRunning, setIsRunning] = useState(false)
   const [sandboxResult, setSandboxResult] = useState<{

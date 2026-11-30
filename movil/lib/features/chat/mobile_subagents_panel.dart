@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/errors/user_error_message.dart';
 import '../../core/session/helix_session.dart';
+import 'mobile_orchestration_graph.dart';
 
 class MobileSubagentsPanel extends StatefulWidget {
   const MobileSubagentsPanel({
@@ -123,6 +124,10 @@ class _MobileSubagentsPanelState extends State<MobileSubagentsPanel> {
                   style: TextStyle(color: Color(0xFF85898E)),
                 ),
                 const SizedBox(height: 16),
+                MobileOrchestrationGraph(
+                  session: widget.session,
+                  initialStatuses: snapshot.statuses,
+                ),
                 if (snapshot.profiles.isEmpty)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 32),

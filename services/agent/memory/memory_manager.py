@@ -4,6 +4,7 @@ import asyncio
 import os
 import time
 import json
+from pathlib import Path
 from enum import Enum, auto
 from dataclasses import dataclass
 from datetime import datetime
@@ -29,9 +30,10 @@ class MemoryEntry:
 class MemoryManager:
     STATUS_CACHE_SECONDS = 30.0
 
-    def __init__(self, key_manager=None):
+    def __init__(self, key_manager=None, storage_path: str | Path | None = None):
         self.memories: Dict[str, MemoryEntry] = {}
         self.key_manager = key_manager
+        self.storage_path = Path(storage_path) if storage_path else None
         self.context_limit = 20
         self.compact_threshold = 10
         self.auto_compaction = True
@@ -46,6 +48,67 @@ class MemoryManager:
         self.embedding_dimensions: int | None = None
         self._status_checked_at = 0.0
         self._status_lock = asyncio.Lock()
+        self._load_local_memories()
+
+    def _load_local_memories(self) -> None:
+        """Restore local memory when semantic storage is not configured.
+
+        The in-process cache remains the fast path, while the optional local
+        file keeps conversation memories available after restarting HELIX.
+        """
+        if self.storage_path is None or not self.storage_path.exists():
+            return
+        try:
+            records = json.loads(self.storage_path.read_text(encoding="utf-8"))
+            if not isinstance(records, list):
+                return
+            for record in records:
+                if not isinstance(record, dict):
+                    continue
+                memory_id = record.get("id")
+                content = record.get("content")
+                memory_type = record.get("memory_type")
+                if not isinstance(memory_id, str) or not isinstance(content, str):
+                    continue
+                if memory_type not in MemoryType.__members__:
+                    continue
+                created_at = record.get("created_at")
+                try:
+                    created = datetime.fromisoformat(created_at) if isinstance(created_at, str) else datetime.now()
+                except ValueError:
+                    created = datetime.now()
+                metadata = record.get("metadata")
+                self.memories[memory_id] = MemoryEntry(
+                    id=memory_id,
+                    content=content,
+                    memory_type=MemoryType[memory_type],
+                    metadata=metadata if isinstance(metadata, dict) else {},
+                    created_at=created,
+                    expires_at=None,
+                )
+        except (OSError, json.JSONDecodeError) as error:
+            logger.warning("Could not restore local HELIX memory: %s", error)
+
+    def _persist_local_memories(self) -> None:
+        if self.storage_path is None:
+            return
+        try:
+            self.storage_path.parent.mkdir(parents=True, exist_ok=True)
+            records = [
+                {
+                    "id": entry.id,
+                    "content": entry.content,
+                    "memory_type": entry.memory_type.name,
+                    "metadata": entry.metadata,
+                    "created_at": entry.created_at.isoformat(),
+                }
+                for entry in self.memories.values()
+            ]
+            temporary = self.storage_path.with_suffix(f"{self.storage_path.suffix}.tmp")
+            temporary.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
+            temporary.replace(self.storage_path)
+        except OSError as error:
+            logger.warning("Could not persist local HELIX memory: %s", error)
 
     def configure(self, settings: dict) -> None:
         self.context_limit = max(1, min(100, int(settings.get("memory_context_limit", self.context_limit))))
@@ -75,6 +138,7 @@ class MemoryManager:
                 if isinstance(key, str) and value is not None
             }
             self.memories = {**session_memories, **configured_memories}
+            self._persist_local_memories()
         self._status_checked_at = 0.0
         if not self.database_url:
             self.pgvector_ready = False
@@ -285,6 +349,7 @@ class MemoryManager:
             expires_at=None
         )
         self.memories[entry_id] = entry
+        self._persist_local_memories()
         if memory_type in {MemoryType.CONVERSATION, MemoryType.LONG_TERM, MemoryType.SEMANTIC}:
             if time.monotonic() - self._status_checked_at >= self.STATUS_CACHE_SECONDS:
                 await asyncio.to_thread(self._refresh_pgvector_status)
@@ -328,6 +393,7 @@ class MemoryManager:
             for memory_id, memory in self.memories.items()
             if memory.memory_type != MemoryType.CONVERSATION
         }
+        self._persist_local_memories()
         if self.database_url:
             def clear_database() -> None:
                 with self._connect() as connection:
@@ -348,6 +414,7 @@ class MemoryManager:
     async def forget(self, memory_id: str) -> None:
         if memory_id in self.memories:
             del self.memories[memory_id]
+            self._persist_local_memories()
             logger.info(f"Forgot memory {memory_id}")
 
     async def get_conversation_context(self, limit: int = 20) -> List[MemoryEntry]:

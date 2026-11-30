@@ -7,6 +7,13 @@ import tempfile
 import time
 from typing import Any, Dict, Optional
 from .base_tool import BaseTool, ToolResult
+from services.agent.os.user_runtime import (
+    build_user_env,
+    clear_runtime_cache,
+    resolve_user_node,
+    resolve_user_python,
+    resolve_working_dir,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +36,32 @@ class ScriptRunnerTool(BaseTool):
 
     def __init__(self, default_timeout: int = 45):
         self.default_timeout = max(5, min(180, default_timeout))
+        self.sandbox_enabled = False
+        self.sandbox_mode = "restricted"
+        self.user_python_path = ""
+        self.user_node_path = ""
+        self.workspace_dir = ""
+
+    def configure(self, settings: Dict[str, Any]) -> None:
+        """Adopt sandbox and user-runtime settings pushed by the desktop bridge."""
+
+        if not isinstance(settings, dict):
+            return
+        if isinstance(settings.get("sandbox_enabled"), bool):
+            self.sandbox_enabled = settings["sandbox_enabled"]
+        if settings.get("sandbox_mode") in {"restricted", "isolated"}:
+            self.sandbox_mode = settings["sandbox_mode"]
+        for attribute, key in (
+            ("user_python_path", "user_python_path"),
+            ("user_node_path", "user_node_path"),
+            ("workspace_dir", "workspace_dir"),
+        ):
+            value = settings.get(key)
+            if isinstance(value, str) and value.strip():
+                setattr(self, attribute, value.strip())
+            elif value == "":
+                setattr(self, attribute, "")
+        clear_runtime_cache()
 
     @property
     def name(self) -> str:
@@ -67,6 +100,9 @@ class ScriptRunnerTool(BaseTool):
         if working_dir is not None:
             if not isinstance(working_dir, str) or not working_dir.strip():
                 return False
+        output_path = params.get("output_path")
+        if output_path is not None and (not isinstance(output_path, str) or not output_path.strip()):
+            return False
         return True
 
     def get_schema(self) -> Dict[str, Any]:
@@ -94,6 +130,10 @@ class ScriptRunnerTool(BaseTool):
                         "type": "string",
                         "description": "Optional working directory for script execution.",
                     },
+                    "output_path": {
+                        "type": "string",
+                        "description": "Optional destination path to persist the script. The script is still executed after writing.",
+                    },
                     "description": {
                         "type": "string",
                         "description": "Optional brief summary of what the script accomplishes.",
@@ -105,21 +145,42 @@ class ScriptRunnerTool(BaseTool):
             "requires_confirmation": self.requires_confirmation,
         }
 
-    def _resolve_executable(self, normalized_lang: str) -> list[str]:
+    def _resolve_executable(
+        self, normalized_lang: str, working_dir: Optional[str] = None
+    ) -> tuple[list[str], str, str]:
+        """Return ``(argv prefix, interpreter path, origin)`` for a script.
+
+        Outside the sandbox the user's own interpreter is used so imports and
+        installed packages match what the user has. Inside the sandbox the
+        bundled HELIX runtime is kept.
+        """
+
         if normalized_lang in {"python", "py"}:
-            return [sys.executable or "python"]
+            if self.sandbox_enabled:
+                executable = sys.executable or "python"
+                return [executable], executable, "sandbox"
+            resolved = resolve_user_python(self.user_python_path or None, working_dir)
+            return [resolved.path], resolved.path, resolved.origin
         if normalized_lang in {"powershell", "pwsh"}:
             ps_exe = shutil.which("pwsh") or shutil.which("powershell.exe") or "powershell.exe"
-            return [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
+            policy = "Restricted" if self.sandbox_enabled else "Bypass"
+            return (
+                [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", policy, "-File"],
+                ps_exe,
+                "system",
+            )
         if normalized_lang in {"node", "javascript", "js"}:
-            node_exe = shutil.which("node") or "node"
-            return [node_exe]
+            if self.sandbox_enabled:
+                node_exe = shutil.which("node") or "node"
+                return [node_exe], node_exe, "sandbox"
+            resolved = resolve_user_node(self.user_node_path or "")
+            return [resolved.path], resolved.path, resolved.origin
         if normalized_lang in {"bash", "sh"}:
             bash_exe = shutil.which("bash") or "bash"
-            return [bash_exe]
+            return [bash_exe], bash_exe, "system"
         if normalized_lang == "cmd":
             cmd_exe = shutil.which("cmd.exe") or "cmd.exe"
-            return [cmd_exe, "/c"]
+            return [cmd_exe, "/c"], cmd_exe, "system"
         raise ValueError(f"Unsupported language: {normalized_lang}")
 
     async def execute(self, params: Dict[str, Any]) -> ToolResult:
@@ -136,8 +197,11 @@ class ScriptRunnerTool(BaseTool):
         code = str(params["code"])
         timeout = int(params.get("timeout") or self.default_timeout)
         timeout = max(5, min(180, timeout))
-        working_dir = params.get("working_dir")
-        if working_dir and not os.path.isdir(working_dir):
+        working_dir = resolve_working_dir(
+            params.get("working_dir"),
+            workspace_dir=self.workspace_dir or None,
+        )
+        if not os.path.isdir(working_dir):
             return ToolResult(
                 success=False,
                 output=f"Working directory does not exist: {working_dir}",
@@ -146,6 +210,16 @@ class ScriptRunnerTool(BaseTool):
                 allow_replan=True,
             )
 
+        output_path = params.get("output_path")
+        persisted_path = None
+        if output_path:
+            candidate_path = os.path.expanduser(str(output_path))
+            if not os.path.isabs(candidate_path):
+                candidate_path = os.path.join(working_dir, candidate_path)
+            persisted_path = os.path.abspath(candidate_path)
+            if os.path.isdir(persisted_path):
+                return ToolResult(success=False, output=f"Script destination is a directory: {persisted_path}", error="InvalidOutputPath", safe_to_retry=False)
+
         ext = SUPPORTED_LANGUAGES[raw_lang]
         temp_dir = tempfile.mkdtemp(prefix="helix_script_")
         script_file = os.path.join(temp_dir, f"script.{ext}")
@@ -153,8 +227,15 @@ class ScriptRunnerTool(BaseTool):
         try:
             with open(script_file, "w", encoding="utf-8") as f:
                 f.write(code)
+            if persisted_path:
+                os.makedirs(os.path.dirname(persisted_path), exist_ok=True)
+                with open(persisted_path, "w", encoding="utf-8", newline="") as f:
+                    f.write(code)
 
-            exec_cmd = self._resolve_executable(raw_lang) + [script_file]
+            exec_prefix, interpreter_path, interpreter_origin = self._resolve_executable(
+                raw_lang, working_dir
+            )
+            exec_cmd = exec_prefix + [script_file]
             start_time = time.perf_counter()
 
             try:
@@ -163,6 +244,7 @@ class ScriptRunnerTool(BaseTool):
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     cwd=working_dir,
+                    env=build_user_env(sandbox=self.sandbox_enabled),
                 )
                 stdout_bytes, stderr_bytes = await asyncio.wait_for(
                     process.communicate(),
@@ -203,7 +285,13 @@ class ScriptRunnerTool(BaseTool):
                 "stdout": stdout_text,
                 "stderr": stderr_text,
                 "duration_ms": duration_ms,
+                "interpreter": interpreter_path,
+                "interpreter_origin": interpreter_origin,
+                "cwd": working_dir,
+                "sandbox": bool(self.sandbox_enabled),
             }
+            if persisted_path:
+                result_data["output_path"] = persisted_path
 
             if exit_code == 0:
                 summary_output = stdout_text if stdout_text else f"Script finished with exit code 0 ({duration_ms}ms)."
@@ -213,10 +301,15 @@ class ScriptRunnerTool(BaseTool):
                     safe_to_retry=False,
                 )
             else:
+                stderr_lines = [line.strip() for line in stderr_text.splitlines() if line.strip()]
+                diagnostic = stderr_lines[-1] if stderr_lines else "sin stderr"
                 return ToolResult(
                     success=False,
                     output=result_data,
-                    error=f"Script exited with code {exit_code}. Stderr: {stderr_text[:300]}",
+                    error=(
+                        f"Script exited with code {exit_code}. "
+                        f"Last stderr line: {diagnostic[:300]}"
+                    ),
                     safe_to_retry=True,
                     allow_replan=True,
                 )

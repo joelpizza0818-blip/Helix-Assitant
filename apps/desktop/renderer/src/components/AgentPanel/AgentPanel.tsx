@@ -1,5 +1,9 @@
-import React, { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { ClipboardEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
+  AgentChatAttachment,
+  AgentChatHistoryMessage,
+  AgentGroup,
+  AgentGroupMessage,
   AgentProfileDraft,
   AgentRole,
   AgentChatResponse,
@@ -7,11 +11,16 @@ import type {
   AgentProfile,
   AgentRoutingOptions,
   UserMemory,
+  UserQuestion,
 } from '../../types/global'
 import { getUserFacingError } from '../../lib/userError'
 import { SubagentAvatar, getSubagentColor } from './SubagentAvatar'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import rehypeHighlight from 'rehype-highlight'
+import { CodeBlockCard, extractRawText } from '../FloatingUI/MessageBubble'
+import QuestionCard from '../FloatingUI/QuestionCard'
+import '../FloatingUI/MessageBubble.css'
 import './AgentPanel.css'
 
 function ChevronDownIcon({ className }: { className?: string }) {
@@ -33,7 +42,12 @@ function ChevronDownIcon({ className }: { className?: string }) {
   )
 }
 
-type ChatTurn = { role: 'user' | 'assistant'; content: string }
+type ChatTurn = {
+  role: 'user' | 'assistant'
+  content: string
+  image_mime_type?: string
+  image_data_base64?: string
+}
 type ProfileFilter = 'all' | 'invoked' | 'available'
 type ProfileDraft = Omit<AgentProfileDraft, 'capabilities' | 'allowed_tools'> & {
   capabilities: string
@@ -74,9 +88,83 @@ function messageFromError(error: unknown): string {
   )
 }
 
+function fileAsAttachment(file: File): Promise<AgentChatAttachment> {
+  if (
+    !['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type)
+    || file.size > 8 * 1024 * 1024
+  ) {
+    return Promise.reject(new Error('Choose a JPEG, PNG, WebP, or GIF image smaller than 8 MB.'))
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('Could not read the selected image.'))
+    reader.onload = () => {
+      const value = typeof reader.result === 'string' ? reader.result : ''
+      const separator = value.indexOf(',')
+      if (separator < 0) {
+        reject(new Error('Could not encode the selected image.'))
+        return
+      }
+      resolve({
+        name: file.name || 'pasted-image',
+        mime_type: file.type,
+        data_base64: value.slice(separator + 1),
+      })
+    }
+    reader.readAsDataURL(file)
+  })
+}
+
+type AgentPanelDataApi = {
+  getSubagentStatus: () => Promise<AgentLifecycleEvent[]>
+  getSubagentProfiles: () => Promise<AgentProfile[]>
+  getSubagentRoutingOptions: () => Promise<AgentRoutingOptions>
+  getSubagentGroups: () => Promise<AgentGroup[]>
+}
+
+type AgentPanelSnapshot = {
+  profiles: AgentProfile[] | null
+  statuses: AgentLifecycleEvent[] | null
+  routingOptions: AgentRoutingOptions | null
+  groups: AgentGroup[] | null
+  errors: unknown[]
+}
+
+// Exported for the regression test. Every request settles on its own: a failed
+// status or routing call must never discard the teammate list.
+export async function fetchAgentPanelSnapshot(
+  api: AgentPanelDataApi,
+  statusRequest: Promise<AgentLifecycleEvent[]>,
+  includeRouting: boolean,
+  includeProfiles: boolean,
+): Promise<AgentPanelSnapshot> {
+  const [profilesResult, statusesResult, routingResult, groupsResult] = await Promise.allSettled([
+    includeProfiles ? Promise.resolve().then(() => api.getSubagentProfiles()) : Promise.resolve(null),
+    Promise.resolve(statusRequest),
+    includeRouting ? Promise.resolve().then(() => api.getSubagentRoutingOptions()) : Promise.resolve(null),
+    Promise.resolve().then(() => api.getSubagentGroups()),
+  ])
+  const errors: unknown[] = []
+  if (profilesResult.status === 'rejected') errors.push(profilesResult.reason)
+  if (statusesResult.status === 'rejected') errors.push(statusesResult.reason)
+  if (routingResult.status === 'rejected') errors.push(routingResult.reason)
+  if (groupsResult.status === 'rejected') errors.push(groupsResult.reason)
+
+  return {
+    profiles: profilesResult.status === 'rejected'
+      ? []
+      : profilesResult.value ?? (includeProfiles ? [] : null),
+    statuses: statusesResult.status === 'fulfilled' ? statusesResult.value : null,
+    routingOptions: routingResult.status === 'fulfilled' ? routingResult.value : null,
+    groups: groupsResult.status === 'fulfilled' ? groupsResult.value : null,
+    errors,
+  }
+}
+
 export default function AgentPanel() {
   const [profiles, setProfiles] = useState<AgentProfile[]>([])
   const [statuses, setStatuses] = useState<AgentLifecycleEvent[]>([])
+  const [pendingQuestion, setPendingQuestion] = useState<UserQuestion | null>(null)
   const [resourceWaits, setResourceWaits] = useState<Record<string, string>>({})
   const [routingOptions, setRoutingOptions] = useState<AgentRoutingOptions>({
     providers: [],
@@ -84,6 +172,7 @@ export default function AgentPanel() {
   })
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [filter, setFilter] = useState<ProfileFilter>('all')
+  const [workspaceTab, setWorkspaceTab] = useState<'agents' | 'groups'>('agents')
   const [showRouting, setShowRouting] = useState(false)
   const [profileEditorOpen, setProfileEditorOpen] = useState(false)
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null)
@@ -97,6 +186,17 @@ export default function AgentPanel() {
   const [sendingProfiles, setSendingProfiles] = useState<Set<string>>(() => new Set())
   const [chatActivityByProfile, setChatActivityByProfile] = useState<Record<string, string>>({})
   const [chatErrors, setChatErrors] = useState<Record<string, string>>({})
+  const [attachmentsByProfile, setAttachmentsByProfile] = useState<Record<string, AgentChatAttachment[]>>({})
+  const [groups, setGroups] = useState<AgentGroup[]>([])
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null)
+  const [groupMessages, setGroupMessages] = useState<AgentGroupMessage[]>([])
+  const [groupMessage, setGroupMessage] = useState('')
+  const [groupTask, setGroupTask] = useState('')
+  const [groupAttachments, setGroupAttachments] = useState<AgentChatAttachment[]>([])
+  const [groupName, setGroupName] = useState('')
+  const [groupParticipants, setGroupParticipants] = useState<string[]>([])
+  const [groupError, setGroupError] = useState<string | null>(null)
+  const [creatingGroup, setCreatingGroup] = useState(false)
   const [memories, setMemories] = useState<UserMemory[]>([])
   const [memoryDraft, setMemoryDraft] = useState('')
   const [memoryCategory, setMemoryCategory] = useState<UserMemory['category']>('general')
@@ -112,6 +212,7 @@ export default function AgentPanel() {
   const selectedProfile = profiles.find((profile) => profile.profile_id === selectedId) ?? null
   const selectedTurns = selectedId ? turnsByProfile[selectedId] ?? [] : []
   const message = selectedId ? messagesByProfile[selectedId] ?? '' : ''
+  const selectedAttachments = selectedId ? attachmentsByProfile[selectedId] ?? [] : []
   const selectedProfileSending = selectedId ? sendingProfiles.has(selectedId) : false
   const selectedProvider = routingOptions.providers.find((item) => item.id === provider)
   const availableModels = routingOptions.models.filter((item) => item.provider === provider)
@@ -128,25 +229,26 @@ export default function AgentPanel() {
       })
       statusRequestRef.current = request
     }
-    const [nextProfiles, nextStatuses, nextRouting] = await Promise.all([
-      includeProfiles
-        ? window.helix.getSubagentProfiles()
-        : Promise.resolve(null),
+    const snapshot = await fetchAgentPanelSnapshot(
+      window.helix,
       statusRequestRef.current,
-      includeRouting
-        ? window.helix.getSubagentRoutingOptions()
-        : Promise.resolve(null),
-    ])
-    if (nextProfiles) {
-      setProfiles(nextProfiles)
+      includeRouting,
+      includeProfiles,
+    )
+    if (snapshot.profiles) {
+      setProfiles(snapshot.profiles)
       setSelectedId((current) => (
-        current && nextProfiles.some((profile) => profile.profile_id === current)
+        current && snapshot.profiles?.some((profile) => profile.profile_id === current)
           ? current
-          : nextProfiles[0]?.profile_id ?? null
+          : snapshot.profiles?.[0]?.profile_id ?? null
       ))
     }
-    setStatuses(nextStatuses)
-    if (nextRouting) setRoutingOptions(nextRouting)
+    if (snapshot.statuses) setStatuses(snapshot.statuses)
+    if (snapshot.routingOptions) setRoutingOptions(snapshot.routingOptions)
+    if (snapshot.groups) setGroups(snapshot.groups)
+    // Keep surfacing request failures through the existing refresh error path,
+    // but only after every successful response has been applied.
+    if (snapshot.errors.length > 0) throw snapshot.errors[0]
   }, [])
 
   useEffect(() => {
@@ -165,6 +267,16 @@ export default function AgentPanel() {
         })
     }, 5000)
     const removeListener = window.helix.onAgentUpdate((event) => {
+      if (event.event_type === 'SUBAGENT_GROUP_UPDATED') {
+        void window.helix.getSubagentGroups()
+          .then((items) => setGroups(items))
+          .catch((cause: unknown) => setGroupError(messageFromError(cause)))
+      }
+      if (event.event_type === 'SUBAGENT_GROUP_MESSAGE' && event.group_id && event.group_id === selectedGroupId) {
+        void window.helix.getSubagentGroupMessages(event.group_id)
+          .then((items) => setGroupMessages(items))
+          .catch((cause: unknown) => setGroupError(messageFromError(cause)))
+      }
       if (event.promotion) {
         setPromotionNotice(`${event.name ?? 'A teammate'} promoted: ${event.promotion}`)
         window.setTimeout(() => setPromotionNotice(null), 6000)
@@ -212,7 +324,77 @@ export default function AgentPanel() {
       removeListener()
       removeTaskListener()
     }
-  }, [refresh])
+  }, [refresh, selectedGroupId])
+
+  useEffect(() => {
+    const removeQuestion = window.helix.onUserQuestion((question) => {
+      setPendingQuestion(question as UserQuestion)
+    })
+    const removeResolved = window.helix.onUserQuestionResolved(
+      ({ request_id: requestId }) => {
+        setPendingQuestion((current) => (
+          current?.id === requestId ? null : current
+        ))
+      },
+    )
+    return () => {
+      removeQuestion()
+      removeResolved()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!selectedProfile) return
+    let active = true
+    const profileId = selectedProfile.profile_id
+    const loadHistory = () => window.helix.getSubagentChatHistory(profileId)
+      .then((history: AgentChatHistoryMessage[]) => {
+        if (active) {
+          if (!sendingProfilesRef.current.has(profileId)) {
+            setTurnsByProfile((current) => ({
+              ...current,
+              [profileId]: history.map((turn) => ({ ...turn })),
+            }))
+          }
+        }
+      })
+      .catch((cause: unknown) => {
+        if (active) setError(messageFromError(cause))
+      })
+    void loadHistory()
+    const interval = window.setInterval(() => void loadHistory(), 3000)
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
+  }, [selectedProfile?.profile_id])
+
+  useEffect(() => {
+    if (!selectedGroupId) {
+      setGroupMessages([])
+      return
+    }
+    let active = true
+    const loadMessages = () => window.helix.getSubagentGroupMessages(selectedGroupId)
+      .then((items) => {
+        if (active) setGroupMessages(items)
+      })
+      .catch((cause: unknown) => {
+        if (active) setGroupError(messageFromError(cause))
+      })
+    void loadMessages()
+    const interval = window.setInterval(() => void loadMessages(), 3000)
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
+  }, [selectedGroupId])
+
+  useEffect(() => {
+    if (selectedGroupId && !groups.some((group) => group.group_id === selectedGroupId)) {
+      setSelectedGroupId(null)
+    }
+  }, [groups, selectedGroupId])
 
   useEffect(() => {
     if (!selectedProfile) return
@@ -270,7 +452,7 @@ export default function AgentPanel() {
   const sendMessage = async (event: FormEvent) => {
     event.preventDefault()
     const text = message.trim()
-    if (!selectedProfile || !text) return
+    if (!selectedProfile || (!text && !selectedAttachments.length)) return
     const profileId = selectedProfile.profile_id
     if (sendingProfilesRef.current.has(profileId)) return
     const nextSendingProfiles = new Set(sendingProfilesRef.current)
@@ -293,10 +475,25 @@ export default function AgentPanel() {
     })
     setTurnsByProfile((current) => ({
       ...current,
-      [profileId]: [...(current[profileId] ?? []), { role: 'user', content: text }],
+      [profileId]: [
+        ...(current[profileId] ?? []),
+        ...selectedAttachments.map((attachment) => ({
+          role: 'user' as const,
+          content: attachment.name,
+          image_mime_type: attachment.mime_type,
+          image_data_base64: attachment.data_base64,
+        })),
+        ...(text ? [{ role: 'user' as const, content: text }] : []),
+      ],
     }))
+    setAttachmentsByProfile((current) => ({ ...current, [profileId]: [] }))
+    setMessagesByProfile((current) => ({ ...current, [profileId]: '' }))
     try {
-      const reply: AgentChatResponse = await window.helix.chatWithSubagent(profileId, text)
+      const reply: AgentChatResponse = await window.helix.chatWithSubagent(
+        profileId,
+        text,
+        selectedAttachments,
+      )
       setTurnsByProfile((current) => ({
         ...current,
         [profileId]: [
@@ -314,6 +511,107 @@ export default function AgentPanel() {
       remainingSendingProfiles.delete(profileId)
       sendingProfilesRef.current = remainingSendingProfiles
       setSendingProfiles(remainingSendingProfiles)
+    }
+  }
+
+  const addProfileImages = async (files: FileList | File[]) => {
+    if (!selectedId) return
+    const profileId = selectedId
+    try {
+      const incoming = await Promise.all(Array.from(files).map(fileAsAttachment))
+      setAttachmentsByProfile((current) => ({
+        ...current,
+        [profileId]: [...(current[profileId] ?? []), ...incoming].slice(0, 10),
+      }))
+    } catch (cause) {
+      setChatErrors((current) => ({
+        ...current,
+        [profileId]: messageFromError(cause),
+      }))
+    }
+  }
+
+  const handleChatPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const imageFiles = Array.from(event.clipboardData.items)
+      .filter((item) => item.type.startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => file !== null)
+    if (imageFiles.length) {
+      event.preventDefault()
+      void addProfileImages(imageFiles)
+    }
+  }
+
+  const createGroup = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!groupName.trim() || creatingGroup) return
+    setCreatingGroup(true)
+    setGroupError(null)
+    try {
+      const created = await window.helix.createSubagentGroup(
+        groupName.trim(),
+        groupParticipants,
+      )
+      const group = created as AgentGroup
+      setGroups((current) => [...current.filter((item) => item.group_id !== group.group_id), group])
+      setSelectedGroupId(group.group_id)
+      if (groupTask.trim()) {
+        const sent = await window.helix.sendSubagentGroupMessage(
+          group.group_id,
+          groupTask.trim(),
+          [],
+          groupParticipants,
+        )
+        setGroupMessages([sent as AgentGroupMessage])
+      }
+      setGroupName('')
+      setGroupTask('')
+      setGroupParticipants([])
+    } catch (cause) {
+      setGroupError(messageFromError(cause))
+    } finally {
+      setCreatingGroup(false)
+    }
+  }
+
+  const sendGroupMessage = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!selectedGroupId || (!groupMessage.trim() && !groupAttachments.length)) return
+    setGroupError(null)
+    try {
+      const sent = await window.helix.sendSubagentGroupMessage(
+        selectedGroupId,
+        groupMessage.trim(),
+        groupAttachments,
+        [],
+      )
+      setGroupMessages((current) => [...current, sent as AgentGroupMessage])
+      setGroupMessage('')
+      setGroupAttachments([])
+      const refreshed = await window.helix.getSubagentGroupMessages(selectedGroupId) as AgentGroupMessage[]
+      setGroupMessages(refreshed)
+    } catch (cause) {
+      setGroupError(messageFromError(cause))
+    }
+  }
+
+  const addGroupImages = async (files: FileList | File[]) => {
+    try {
+      const incoming = await Promise.all(Array.from(files).map(fileAsAttachment))
+      setGroupAttachments((current) => [...current, ...incoming].slice(0, 10))
+    } catch (cause) {
+      setGroupError(messageFromError(cause))
+    }
+  }
+
+  const handleGroupPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const imageFiles = Array.from(event.clipboardData.items)
+      .filter((item) => item.type.startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => file !== null)
+    if (imageFiles.length) {
+      event.preventDefault()
+      void addGroupImages(imageFiles)
     }
   }
 
@@ -427,7 +725,18 @@ export default function AgentPanel() {
   }
 
   return (
-    <main className="agent-panel">
+    <main className={`agent-panel ${workspaceTab === 'groups' ? 'is-groups-tab' : ''}`}>
+      {pendingQuestion && (
+        <div className="agent-panel__question">
+          <QuestionCard
+            question={pendingQuestion}
+            onAnswer={(requestId, key, text) => {
+              window.helix.answerUserQuestion(requestId, key, text)
+              setPendingQuestion(null)
+            }}
+          />
+        </div>
+      )}
       <header className="agent-panel__header">
         <div>
           <div className="agent-panel__eyebrow">HELIX WORKSPACE</div>
@@ -597,6 +906,27 @@ export default function AgentPanel() {
           </div>
         </section>
       )}
+
+      <nav className="agent-panel__workspace-tabs" aria-label="Workspace sections" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workspaceTab === 'agents'}
+          className={workspaceTab === 'agents' ? 'is-active' : ''}
+          onClick={() => setWorkspaceTab('agents')}
+        >
+          Agents
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workspaceTab === 'groups'}
+          className={workspaceTab === 'groups' ? 'is-active' : ''}
+          onClick={() => setWorkspaceTab('groups')}
+        >
+          Groups <span>{groups.length}</span>
+        </button>
+      </nav>
 
       <div className="agent-panel__body">
         <aside className="agent-panel__roster">
@@ -826,6 +1156,12 @@ export default function AgentPanel() {
                     </button>
                   )}
               </div>
+              {(selectedStatus?.error || selectedStatus?.cancellation_reason) && (
+                  <p className="agent-detail__failure" role="status">
+                    {selectedStatus.error || selectedStatus.cancellation_reason}
+                    {selectedStatus.retryable ? ' · Recovery may be possible.' : ''}
+                  </p>
+              )}
               <div className="agent-profile-editor__actions">
                 <button type="button" onClick={() => editProfile(selectedProfile)}>Customize profile</button>
               </div>
@@ -928,7 +1264,40 @@ export default function AgentPanel() {
                             </div>
                           </details>
                         ) : null}
-                        {displayContent ? <p>{displayContent}</p> : null}
+                        {turn.image_data_base64 && (
+                          <img
+                            className="agent-chat__image"
+                            src={`data:${turn.image_mime_type || 'image/jpeg'};base64,${turn.image_data_base64}`}
+                            alt={turn.content || 'Shared image'}
+                          />
+                        )}
+                        {displayContent ? (
+                          <ReactMarkdown
+                            remarkPlugins={[remarkGfm]}
+                            rehypePlugins={[rehypeHighlight]}
+                            components={{
+                              pre({ children }) {
+                                return <div className="code-pre-wrapper">{children}</div>
+                              },
+                              code({ className, children, ...props }) {
+                                const match = /language-(\w+)/.exec(className || '')
+                                const inline = !match && !className
+                                  && typeof children === 'string'
+                                  && !children.includes('\n')
+                                if (inline) return <code className={className} {...props}>{children}</code>
+                                return (
+                                  <CodeBlockCard language={match?.[1] ?? ''} rawCode={extractRawText(children)}>
+                                    <pre className="code-pre-inner">
+                                      <code className={className} {...props}>{children}</code>
+                                    </pre>
+                                  </CodeBlockCard>
+                                )
+                              },
+                            }}
+                          >
+                            {displayContent}
+                          </ReactMarkdown>
+                        ) : null}
                       </div>
                     )
                   })}
@@ -952,6 +1321,7 @@ export default function AgentPanel() {
                 <form className="agent-chat__form" onSubmit={(event) => void sendMessage(event)}>
                   <textarea
                     value={message}
+                    onPaste={handleChatPaste}
                     onChange={(event) => {
                       const profileId = selectedProfile.profile_id
                       setMessagesByProfile((current) => ({
@@ -964,16 +1334,218 @@ export default function AgentPanel() {
                     rows={2}
                     disabled={selectedProfileSending}
                   />
-                  <button type="submit" className="agent-panel__primary" disabled={selectedProfileSending || !message.trim()}>
+                  <input
+                    id="agent-chat-image-input"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    multiple
+                    hidden
+                    onChange={(event) => {
+                      if (event.target.files) void addProfileImages(event.target.files)
+                      event.currentTarget.value = ''
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="agent-chat__attach"
+                    onClick={() => document.getElementById('agent-chat-image-input')?.click()}
+                    disabled={selectedProfileSending}
+                    title="Attach or paste a screenshot"
+                  >
+                    Image
+                  </button>
+                  <button type="submit" className="agent-panel__primary" disabled={selectedProfileSending || (!message.trim() && !selectedAttachments.length)}>
                     {selectedProfileSending ? 'Sending…' : 'Send'}
                   </button>
                 </form>
+                {selectedAttachments.length > 0 && (
+                  <div className="agent-chat__pending-images">
+                    {selectedAttachments.map((attachment, index) => (
+                      <div key={`${attachment.name}-${index}`}>
+                        <img
+                          src={`data:${attachment.mime_type};base64,${attachment.data_base64}`}
+                          alt={attachment.name}
+                        />
+                        <button
+                          type="button"
+                          aria-label={`Remove ${attachment.name}`}
+                          onClick={() => setAttachmentsByProfile((current) => ({
+                            ...current,
+                            [selectedProfile.profile_id]: (current[selectedProfile.profile_id] ?? [])
+                              .filter((_, itemIndex) => itemIndex !== index),
+                          }))}
+                        >×</button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </>
             )
           })() : (
             <div className="agent-panel__empty">Select a teammate to inspect their work or start a direct chat.</div>
           )}
+          <section className="agent-groups">
+            <div className="agent-groups__heading">
+              <div>
+                <h2>Shared groups</h2>
+                <p>Attributed messages and screenshots shared by teammates.</p>
+              </div>
+            </div>
+            <details className="agent-groups__create">
+              <summary>Create group</summary>
+              <form onSubmit={(event) => void createGroup(event)}>
+                <input
+                  value={groupName}
+                  onChange={(event) => setGroupName(event.target.value)}
+                  placeholder="Group name"
+                  maxLength={80}
+                  required
+                />
+                <textarea
+                  value={groupTask}
+                  onChange={(event) => setGroupTask(event.target.value)}
+                  placeholder="Initial task for the selected agents (optional)"
+                  maxLength={8000}
+                  rows={3}
+                />
+                <div className="agent-groups__choices">
+                  {profiles.map((profile) => (
+                    <label key={profile.profile_id}>
+                      <input
+                        type="checkbox"
+                        checked={groupParticipants.includes(profile.profile_id)}
+                        onChange={(event) => setGroupParticipants((current) => event.target.checked
+                          ? [...current, profile.profile_id]
+                          : current.filter((id) => id !== profile.profile_id))}
+                      />
+                      {profile.name}
+                    </label>
+                  ))}
+                </div>
+                <button className="agent-panel__primary" type="submit" disabled={creatingGroup || !groupName.trim()}>
+                  {creatingGroup ? 'Creating…' : 'Create group'}
+                </button>
+              </form>
+            </details>
+            {groups.length > 0 && (
+              <div className="agent-groups__list">
+                {groups.map((group) => (
+                  <button
+                    type="button"
+                    key={group.group_id}
+                    className={selectedGroupId === group.group_id ? 'is-selected' : ''}
+                    onClick={() => {
+                      setSelectedGroupId(group.group_id)
+                    }}
+                  >
+                    {group.name}
+                    <span>{group.members.length} members</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {selectedGroupId && (
+              <div className="agent-groups__chat">
+                <div className="agent-groups__chat-header">
+                  <div>
+                    <strong>{groups.find((group) => group.group_id === selectedGroupId)?.name ?? 'Shared group'}</strong>
+                    <span>
+                      {(groups.find((group) => group.group_id === selectedGroupId)?.members.length ?? 0)} agents · Shared task chat
+                    </span>
+                  </div>
+                  <div className="agent-groups__member-avatars" aria-label="Group members">
+                    {(groups.find((group) => group.group_id === selectedGroupId)?.members ?? [])
+                      .map((profileId) => profiles.find((profile) => profile.profile_id === profileId))
+                      .filter((profile): profile is AgentProfile => Boolean(profile))
+                      .map((profile) => (
+                        <SubagentAvatar
+                          key={profile.profile_id}
+                          name={profile.name}
+                          color={getSubagentColor(profile.name, profile.color)}
+                          size={28}
+                        />
+                      ))}
+                  </div>
+                </div>
+                <div className="agent-groups__messages" aria-live="polite">
+                  {groupMessages.length === 0 && (
+                    <div className="agent-groups__empty-chat">
+                      Escribe una tarea para que los agentes comiencen a trabajar en conjunto.
+                    </div>
+                  )}
+                  {groupMessages.map((item) => (
+                    <article key={item.message_id} className={`agent-groups__message is-${item.role}`}>
+                      <strong>{item.sender_name}</strong>
+                      {item.content && (
+                        <ReactMarkdown
+                          remarkPlugins={[remarkGfm]}
+                          rehypePlugins={[rehypeHighlight]}
+                        >
+                          {item.content}
+                        </ReactMarkdown>
+                      )}
+                      {item.attachments?.map((attachment, index) => (
+                        <img
+                          key={`${item.message_id}-${index}`}
+                          src={`data:${attachment.mime_type};base64,${attachment.data_base64}`}
+                          alt={attachment.name}
+                        />
+                      ))}
+                    </article>
+                  ))}
+                </div>
+                <div className="agent-groups__routing-note">
+                  HELIX asigna cada turno al especialista adecuado y amplía la colaboración cuando la tarea lo necesita.
+                </div>
+                <form className="agent-groups__form" onSubmit={(event) => void sendGroupMessage(event)}>
+                  <textarea
+                    value={groupMessage}
+                    onChange={(event) => setGroupMessage(event.target.value)}
+                    onPaste={handleGroupPaste}
+                    maxLength={8000}
+                    rows={2}
+                    placeholder="Message the group…"
+                  />
+                  <input
+                    id="agent-group-image-input"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    multiple
+                    hidden
+                    onChange={(event) => {
+                      if (event.target.files) void addGroupImages(event.target.files)
+                      event.currentTarget.value = ''
+                    }}
+                  />
+                  <button type="button" onClick={() => document.getElementById('agent-group-image-input')?.click()}>
+                    Image
+                  </button>
+                  <button className="agent-panel__primary" type="submit" disabled={!groupMessage.trim() && !groupAttachments.length}>
+                    Send
+                  </button>
+                </form>
+                {groupAttachments.length > 0 && (
+                  <div className="agent-chat__pending-images">
+                    {groupAttachments.map((attachment, index) => (
+                      <div key={`${attachment.name}-${index}`}>
+                        <img
+                          src={`data:${attachment.mime_type};base64,${attachment.data_base64}`}
+                          alt={attachment.name}
+                        />
+                        <button
+                          type="button"
+                          aria-label={`Remove ${attachment.name}`}
+                          onClick={() => setGroupAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))}
+                        >×</button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            {groupError && <div className="agent-panel__error" role="alert">{groupError}</div>}
+          </section>
         </section>
       </div>
     </main>

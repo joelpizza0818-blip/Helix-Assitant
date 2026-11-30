@@ -105,7 +105,18 @@ async def test_model_created_profile_applies_tools_budget_and_memory(tmp_path: P
     assert profile.max_iterations == 4
     assert profile.memory_enabled is False
     assert agent.memory_manager is None
-    assert loop.execute_kwargs["allowed_tool_names"] == ["read_active_browser_page"]
+    assert loop.execute_kwargs["allowed_tool_names"] == [
+        "read_active_browser_page",
+        "agent_group",
+        "answer_user_question",
+        "ask_user_question",
+        "draft_mcp_server",
+        "manage_subagents",
+        "message_subagent",
+        "report_own_task_status",
+        "request_capability",
+        "screenshot_tool",
+    ]
     assert loop.execute_kwargs["max_iterations"] == 4
 
 

@@ -120,6 +120,9 @@ _THINK_BLOCK = re.compile(
     r"(?is)<\s*/?\s*(?:think|thought|reasoning)\b[^>]*>"
     r".*?(?:<\s*/\s*(?:think|thought|reasoning)\s*>|\Z)"
 )
+_OPEN_THINK_BLOCK = re.compile(
+    r"<(?:think|thought|reasoning)\b[^>]*>.*$", re.DOTALL | re.IGNORECASE
+)
 _THINK_TAG = re.compile(r"(?is)<\s*/?\s*(?:think|thought|reasoning)\b[^>]*>")
 _PROCESS_STEP = re.compile(
     r"(?im)^\s*(?:"
@@ -342,6 +345,7 @@ def strip_agent_process(text: str) -> str:
     if not isinstance(text, str) or not text:
         return ""
     text = _THINK_BLOCK.sub(" ", text)
+    text = _OPEN_THINK_BLOCK.sub(" ", text)
     text = _THINK_TAG.sub(" ", text)
     lines = [
         line

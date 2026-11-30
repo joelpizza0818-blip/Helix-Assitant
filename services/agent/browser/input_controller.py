@@ -58,18 +58,73 @@ class BrowserInputController:
         await self._show_virtual_cursor_for_locator(locator)
         await locator.click()
 
-    async def validate_mouse_coordinates(self, x: int, y: int) -> None:
+    async def _viewport_size(self) -> dict[str, int]:
         page = self._require_page()
         viewport = page.viewport_size
         if viewport is None:
             viewport = await page.evaluate(
                 "() => ({ width: window.innerWidth, height: window.innerHeight })"
             )
+        return viewport
+
+    async def validate_mouse_coordinates(self, x: int, y: int) -> None:
+        viewport = await self._viewport_size()
         if not (0 <= x < viewport["width"] and 0 <= y < viewport["height"]):
             raise ValueError(
                 f"Coordinates ({x}, {y}) are outside the page viewport "
                 f"({viewport['width']} x {viewport['height']})."
             )
+
+    async def scroll_points_into_view(
+        self, points: list[tuple[int, int]]
+    ) -> list[tuple[int, int]]:
+        """Translate snapshot coordinates into the current viewport.
+
+        The browser snapshot reports coordinates relative to the viewport where
+        it was captured. Controls below the fold produce values larger than the
+        viewport, which previously made coordinate actions fail even though the
+        target was a real, visible element once scrolled into view.
+        """
+        page = self._require_page()
+        viewport = await self._viewport_size()
+        width = int(viewport["width"])
+        height = int(viewport["height"])
+        if not points:
+            return []
+        if all(0 <= x < width and 0 <= y < height for x, y in points):
+            return list(points)
+
+        scroll = await page.evaluate(
+            "() => ({ x: window.scrollX || 0, y: window.scrollY || 0 })"
+        )
+        document_points = [
+            (x + int(scroll["x"]), y + int(scroll["y"])) for x, y in points
+        ]
+        if any(x < 0 or y < 0 for x, y in document_points):
+            raise ValueError("Coordinates must point inside the document.")
+        min_x = min(x for x, _ in document_points)
+        max_x = max(x for x, _ in document_points)
+        min_y = min(y for _, y in document_points)
+        max_y = max(y for _, y in document_points)
+
+        target_x = max(0, max_x - width + 1) if max_x >= width else 0
+        target_y = max(0, max_y - height + 1) if max_y >= height else 0
+        # Keep the nearest point inside the viewport when the requested span is
+        # smaller than the viewport; do not scroll on an axis that already fits.
+        if target_x and min_x < target_x:
+            target_x = max(0, min_x)
+        if target_y and min_y < target_y:
+            target_y = max(0, min_y)
+        if (target_x, target_y) != (int(scroll["x"]), int(scroll["y"])):
+            await page.evaluate(
+                "({ x, y }) => window.scrollTo(x, y)",
+                {"x": target_x, "y": target_y},
+            )
+
+        adjusted = [(x - target_x, y - target_y) for x, y in document_points]
+        for x, y in adjusted:
+            await self.validate_mouse_coordinates(x, y)
+        return adjusted
 
     async def _show_virtual_cursor(self, x: int, y: int, *, clicked: bool = False) -> None:
         page = self._require_page()
@@ -89,28 +144,54 @@ class BrowserInputController:
             {"x": x, "y": y, "clicked": clicked},
         )
 
-    async def move_mouse(self, x: int, y: int) -> None:
+    async def move_mouse(self, x: int, y: int, *, scroll_into_view: bool = False) -> None:
         page = self._require_page()
-        await self.validate_mouse_coordinates(x, y)
+        if scroll_into_view:
+            (x, y), = await self.scroll_points_into_view([(x, y)])
+        else:
+            await self.validate_mouse_coordinates(x, y)
         await self._show_virtual_cursor(x, y)
         await page.mouse.move(x, y, steps=8)
 
-    async def click_at(self, x: int, y: int, button: str = "left") -> None:
+    async def click_at(
+        self, x: int, y: int, button: str = "left", *, scroll_into_view: bool = False
+    ) -> None:
         page = self._require_page()
-        await self.validate_mouse_coordinates(x, y)
+        if scroll_into_view:
+            (x, y), = await self.scroll_points_into_view([(x, y)])
+        else:
+            await self.validate_mouse_coordinates(x, y)
         await self._show_virtual_cursor(x, y, clicked=True)
         await page.mouse.click(x, y, button=button)
 
-    async def double_click_at(self, x: int, y: int) -> None:
+    async def double_click_at(
+        self, x: int, y: int, *, scroll_into_view: bool = False
+    ) -> None:
         page = self._require_page()
-        await self.validate_mouse_coordinates(x, y)
+        if scroll_into_view:
+            (x, y), = await self.scroll_points_into_view([(x, y)])
+        else:
+            await self.validate_mouse_coordinates(x, y)
         await self._show_virtual_cursor(x, y, clicked=True)
         await page.mouse.dblclick(x, y)
 
-    async def drag(self, x: int, y: int, end_x: int, end_y: int) -> None:
+    async def drag(
+        self,
+        x: int,
+        y: int,
+        end_x: int,
+        end_y: int,
+        *,
+        scroll_into_view: bool = False,
+    ) -> None:
         page = self._require_page()
-        await self.validate_mouse_coordinates(x, y)
-        await self.validate_mouse_coordinates(end_x, end_y)
+        if scroll_into_view:
+            (x, y), (end_x, end_y) = await self.scroll_points_into_view(
+                [(x, y), (end_x, end_y)]
+            )
+        else:
+            await self.validate_mouse_coordinates(x, y)
+            await self.validate_mouse_coordinates(end_x, end_y)
         await self._show_virtual_cursor(x, y)
         await page.mouse.move(x, y, steps=8)
         await page.mouse.down()
@@ -120,9 +201,20 @@ class BrowserInputController:
         finally:
             await page.mouse.up()
 
-    async def scroll_at(self, x: int, y: int, direction: str, amount: int) -> None:
+    async def scroll_at(
+        self,
+        x: int,
+        y: int,
+        direction: str,
+        amount: int,
+        *,
+        scroll_into_view: bool = False,
+    ) -> None:
         page = self._require_page()
-        await self.validate_mouse_coordinates(x, y)
+        if scroll_into_view:
+            (x, y), = await self.scroll_points_into_view([(x, y)])
+        else:
+            await self.validate_mouse_coordinates(x, y)
         await self._show_virtual_cursor(x, y)
         await page.mouse.move(x, y, steps=8)
         delta_x = amount if direction == "right" else -amount if direction == "left" else 0

@@ -49,15 +49,100 @@ class ScreenEngine:
 
     def capture_full(self) -> bytes:
         import mss
+        from mss.exception import ScreenShotError
         from PIL import Image
-        with mss.mss() as sct:
-            monitor = sct.monitors[min(self.display_index + 1, len(sct.monitors) - 1)]
-            sct_img = sct.grab(monitor)
-            img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
-            
+
+        monitor: dict | None = None
+        try:
+            with mss.mss() as sct:
+                monitor = sct.monitors[min(self.display_index + 1, len(sct.monitors) - 1)]
+                sct_img = sct.grab(monitor)
+                img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
+
+                buf = io.BytesIO()
+                img.save(buf, format="PNG")
+                return buf.getvalue()
+        except Exception as error:
+            if not isinstance(error, ScreenShotError) and error.__class__.__name__ != "ScreenShotError":
+                raise
+            logger.warning("mss.grab() failed with ScreenShotError (%s); trying GDI GetDC(0) fallback.", error)
+            try:
+                return self._capture_desktop_gdi(monitor)
+            except Exception as gdi_error:
+                logger.warning("GDI desktop capture fallback failed (%s); trying foreground window fallback.", gdi_error)
+                try:
+                    return self._capture_foreground_window_fallback()
+                except Exception as fg_error:
+                    raise RuntimeError(
+                        f"Screen capture failed across mss, GDI BitBlt, and foreground window: {fg_error}"
+                    ) from error
+
+    def _capture_desktop_gdi(self, monitor: dict | None = None) -> bytes:
+        """Fallback GDI capture using GetDC(0) + CreateCompatibleBitmap without CAPTUREBLT."""
+        import win32api
+        import win32con
+        import win32gui
+        import win32ui
+        from PIL import Image
+
+        if monitor and all(k in monitor for k in ("left", "top", "width", "height")):
+            left = int(monitor["left"])
+            top = int(monitor["top"])
+            width = int(monitor["width"])
+            height = int(monitor["height"])
+        else:
+            left = int(win32api.GetSystemMetrics(win32con.SM_XVIRTUALSCREEN))
+            top = int(win32api.GetSystemMetrics(win32con.SM_YVIRTUALSCREEN))
+            width = int(win32api.GetSystemMetrics(win32con.SM_CXVIRTUALSCREEN))
+            height = int(win32api.GetSystemMetrics(win32con.SM_CYVIRTUALSCREEN))
+            if width <= 0 or height <= 0:
+                left, top = 0, 0
+                width = int(win32api.GetSystemMetrics(win32con.SM_CXSCREEN))
+                height = int(win32api.GetSystemMetrics(win32con.SM_CYSCREEN))
+
+        if width <= 0 or height <= 0:
+            raise RuntimeError("Invalid desktop dimensions for GDI capture.")
+
+        desktop_dc = win32gui.GetDC(0)
+        source_dc = None
+        memory_dc = None
+        bitmap = None
+        try:
+            source_dc = win32ui.CreateDCFromHandle(desktop_dc)
+            memory_dc = source_dc.CreateCompatibleDC()
+            bitmap = win32ui.CreateBitmap()
+            bitmap.CreateCompatibleBitmap(source_dc, width, height)
+            memory_dc.SelectObject(bitmap)
+            # SRCCOPY sin CAPTUREBLT evita el fallo de BitBlt en escritorios restringidos/protegidos.
+            memory_dc.BitBlt(
+                (0, 0),
+                (width, height),
+                source_dc,
+                (left, top),
+                win32con.SRCCOPY,
+            )
+            pixels = bitmap.GetBitmapBits(True)
+            img = Image.frombytes("RGB", (width, height), pixels, "raw", "BGRX")
             buf = io.BytesIO()
             img.save(buf, format="PNG")
             return buf.getvalue()
+        finally:
+            if memory_dc is not None:
+                memory_dc.DeleteDC()
+            if bitmap is not None:
+                win32gui.DeleteObject(bitmap.GetHandle())
+            if source_dc is not None:
+                source_dc.DeleteDC()
+            win32gui.ReleaseDC(0, desktop_dc)
+
+    def _capture_foreground_window_fallback(self) -> bytes:
+        """Fallback to capturing the foreground window when full-desktop BitBlt fails."""
+        import win32gui
+
+        hwnd = int(win32gui.GetForegroundWindow() or 0)
+        if hwnd <= 0:
+            raise RuntimeError("No foreground window available for fallback capture.")
+        return self.capture_window(hwnd)
 
     def capture_region(self, x: int, y: int, w: int, h: int) -> bytes:
         import mss

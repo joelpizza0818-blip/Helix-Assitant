@@ -229,20 +229,20 @@ class _MobileVoicePanelState extends State<MobileVoicePanel>
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0x1AFFB300),
+        color: const Color(0x1A4ADE80),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0x44FFB300)),
+        border: Border.all(color: const Color(0x444ADE80)),
       ),
       child: const Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.cloud_outlined, color: Color(0xFFFFC247), size: 18),
+          Icon(Icons.spatial_audio_off_rounded, color: Color(0xFF4ADE80), size: 18),
           SizedBox(width: 9),
           Expanded(
             child: Text(
-              'Estás usando el relay configurado: el audio de voz viaja cifrado a través de ese servidor antes de llegar a tu Desktop. Para audio estrictamente local, usa SSH.',
+              'Live Audio remoto activo: escuchas a HELIX y a los agentes orquestados directamente desde tu móvil (cifrado vía relay).',
               style: TextStyle(
-                color: Color(0xFFE6C77A),
+                color: Color(0xFFBBF7D0),
                 fontSize: 11.5,
                 height: 1.4,
               ),

@@ -3,10 +3,10 @@ import type {
   AgentMessage, AgentStatus, AgentStatusUpdate, TaskDefinition,
   ConfirmationRequest, FallbackEvent, ProviderStatus, ModelDefinition,
   ProviderID, ModelRequestEvent, AgentLifecycleEvent,
-  BrowserProgressEvent,
+  BrowserProgressEvent, UserQuestion, AgentDirectMessage,
 } from '../types/global'
 import type { ChatAttachment } from '../types/global'
-import { replacesStreamingMessage } from './agentMessageStream'
+import { appendAgentMessageForConversation } from './agentMessageStream'
 import {
   readConversationHistory,
   saveConversation,
@@ -34,11 +34,13 @@ interface UseAgentReturn {
   isLoading: boolean
   tasks: TaskDefinition[]
   agentUpdates: AgentLifecycleEvent[]
+  agentMessages: AgentDirectMessage[]
   agentStatus: AgentStatus
   currentModel: string | null
   currentProvider: ProviderID | null
   taskCount: number
   pendingConfirmation: ConfirmationRequest | null
+  pendingQuestion: UserQuestion | null
   fallbackEvent: FallbackEvent | null
   browserProgress: BrowserProgressEvent | null
   browserFrame: string | null
@@ -53,6 +55,7 @@ interface UseAgentReturn {
   resumeTask: (taskId: string) => void
   confirmAction: (requestId: string) => void
   rejectAction: (requestId: string) => void
+  answerQuestion: (requestId: string, key: string, text?: string) => void
   loadProviders: () => Promise<void>
   loadModels: () => Promise<void>
   loadTasks: () => Promise<void>
@@ -78,11 +81,13 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentReturn {
   const [isLoading, setIsLoading] = useState(false)
   const [tasks, setTasks] = useState<TaskDefinition[]>([])
   const [agentUpdates, setAgentUpdates] = useState<AgentLifecycleEvent[]>([])
+  const [agentMessages, setAgentMessages] = useState<AgentDirectMessage[]>([])
   const [agentStatus, setAgentStatus] = useState<AgentStatus>('idle')
   const [currentModel, setCurrentModel] = useState<string | null>(null)
   const [currentProvider, setCurrentProvider] = useState<ProviderID | null>(null)
   const [taskCount, setTaskCount] = useState(0)
   const [pendingConfirmation, setPendingConfirmation] = useState<ConfirmationRequest | null>(null)
+  const [pendingQuestion, setPendingQuestion] = useState<UserQuestion | null>(null)
   const [fallbackEvent, setFallbackEvent] = useState<FallbackEvent | null>(null)
   const [browserProgress, setBrowserProgress] = useState<BrowserProgressEvent | null>(null)
   const [browserFrame, setBrowserFrame] = useState<string | null>(null)
@@ -230,17 +235,10 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentReturn {
 
     cleanups.push(
       window.helix.onAgentMessage((msg) => {
-        // TODO(jornada): el evento no se filtra por `conversation_id`, así que un chunk tardío de
-        // la conversación anterior puede acabar en la nueva (y persistirse en ella). No se corrige
-        // aquí porque exige cambiar el contrato del evento en el preload/agente y no en este hook;
-        // se documenta para no dejarlo como deuda invisible.
-        setMessages((prev) => {
-          const last = prev[prev.length - 1]
-          if (replacesStreamingMessage(last, msg)) {
-            return [...prev.slice(0, -1), msg]
-          }
-          return [...prev, msg]
-        })
+        if (msg.conversation_id !== conversationIdRef.current) return
+        setMessages((prev) => (
+          appendAgentMessageForConversation(prev, msg, conversationIdRef.current)
+        ))
         if (msg.role === 'user') {
           setIsLoading(true)
         } else if (msg.role === 'assistant' && !msg.streaming) {
@@ -341,6 +339,26 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentReturn {
         setPendingConfirmation((current) => (
           current?.id === requestId ? null : current
         ))
+      })
+    )
+
+    cleanups.push(
+      window.helix.onUserQuestion((question) => {
+        setPendingQuestion(question)
+      })
+    )
+
+    cleanups.push(
+      window.helix.onUserQuestionResolved(({ request_id: requestId }) => {
+        setPendingQuestion((current) => (
+          current?.id === requestId ? null : current
+        ))
+      })
+    )
+
+    cleanups.push(
+      window.helix.onSubagentDirectMessage((message) => {
+        setAgentMessages((current) => [...current.slice(-99), message])
       })
     )
 
@@ -484,6 +502,11 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentReturn {
     setPendingConfirmation(null)
   }, [])
 
+  const answerQuestion = useCallback((requestId: string, key: string, text?: string) => {
+    window.helix?.answerUserQuestion(requestId, key, text)
+    setPendingQuestion(null)
+  }, [])
+
   const loadProviders = useCallback(async () => {
     try {
       const result = await window.helix?.getProviders()
@@ -525,9 +548,9 @@ export function useAgent(options: UseAgentOptions = {}): UseAgentReturn {
   }, [])
 
   return {
-    messages, conversationHistory, conversationHistoryError, conversationId, isLoading, tasks, agentUpdates, agentStatus, currentModel, currentProvider,
-    taskCount, pendingConfirmation, fallbackEvent, browserProgress, browserFrame, providers, models,
-    sendMessage, selectConversation, deleteConversation, startNewConversation, cancelTask, pauseTask, resumeTask, confirmAction, rejectAction,
+    messages, conversationHistory, conversationHistoryError, conversationId, isLoading, tasks, agentUpdates, agentMessages, agentStatus, currentModel, currentProvider,
+    taskCount, pendingConfirmation, pendingQuestion, fallbackEvent, browserProgress, browserFrame, providers, models,
+    sendMessage, selectConversation, deleteConversation, startNewConversation, cancelTask, pauseTask, resumeTask, confirmAction, rejectAction, answerQuestion,
     loadProviders, loadModels, loadTasks, dismissFallback
   }
 }

@@ -251,6 +251,7 @@ class PermissionManager:
             }
         if tool_name in {
             "computer.click_element",
+            "computer.click_named_control",
             "computer.click_text",
             "computer.click_at",
         }:

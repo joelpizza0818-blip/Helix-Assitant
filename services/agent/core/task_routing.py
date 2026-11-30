@@ -4,9 +4,11 @@ from datetime import datetime, timezone
 try:
     from services.agent.ai.base_provider import ChatMessage
     from services.agent.core.task_manager import TaskStatus, _safe_text
+    from services.agent.tools.context_retrieve_tool import ccl_session_scope
 except ImportError:
     from ai.base_provider import ChatMessage
     from core.task_manager import TaskStatus, _safe_text
+    from tools.context_retrieve_tool import ccl_session_scope
 
 logger = logging.getLogger(__name__)
 
@@ -21,26 +23,19 @@ class TaskRoutingMixin:
 
         context = context or {}
 
-        # CCL blocks are scoped to the active task. Keep retrieval on the same
-        # session instead of using the registration-time placeholder session.
-        context_retrieve = (
-            self.tool_registry.get_tool("context_retrieve")
-            if self.tool_registry is not None
-            else None
-        )
-        if context_retrieve is not None and hasattr(context_retrieve, "_session_id"):
-            context_retrieve._session_id = task_id
-
-        workflow = context.get("workflow_definition")
-        if workflow is not None:
-            return await self._execute_saved_workflow_task(
-                task_id, description, context, workflow
-            )
-        if context.get("input_source") in {"voice", "text"}:
-            return await self._execute_conversation_task(
-                task_id, description, context
-            )
-        return await self._execute_direct_task(task_id, description, context)
+        # Bind the CCL session to this task's context instead of mutating the
+        # singleton tool shared by every concurrent task.
+        with ccl_session_scope(task_id):
+            workflow = context.get("workflow_definition")
+            if workflow is not None:
+                return await self._execute_saved_workflow_task(
+                    task_id, description, context, workflow
+                )
+            if context.get("input_source") in {"voice", "text"}:
+                return await self._execute_conversation_task(
+                    task_id, description, context
+                )
+            return await self._execute_direct_task(task_id, description, context)
 
     async def _execute_saved_workflow_task(
         self, task_id: str, description: str, context: dict, workflow: dict

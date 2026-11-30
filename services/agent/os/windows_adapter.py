@@ -132,7 +132,7 @@ class WindowsAdapter(BaseOSAdapter):
             logger.warning(
                 "plyer notification failed or not installed. Falling back to print notification."
             )
-            print(f"NOTIFICATION: {title} - {message}")
+            logger.info("NOTIFICATION: %s - %s", title, message)
 
     def set_environment_variable(
         self, name: str, value: str, scope: str = "user"
@@ -232,8 +232,8 @@ class WindowsAdapter(BaseOSAdapter):
             return {
                 "stdout": "",
                 "stderr": "Command timed out",
-                "exit_code": -1,
-                "returncode": -1,
+                "exit_code": -2,
+                "returncode": -2,
                 "success": False,
             }
         except Exception as e:

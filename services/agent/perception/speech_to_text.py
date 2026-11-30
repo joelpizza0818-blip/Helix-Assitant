@@ -20,6 +20,25 @@ def _is_module_available(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
 
+def _load_faster_whisper_model(model_name: str, cpu_threads: int):
+    """Import and build faster-whisper inside the worker thread."""
+    from faster_whisper import WhisperModel
+
+    return WhisperModel(
+        model_name,
+        device="cpu",
+        compute_type="int8",
+        cpu_threads=cpu_threads,
+    )
+
+
+def _load_openai_whisper_model(model_name: str):
+    """Import and build openai-whisper inside the worker thread."""
+    import whisper
+
+    return whisper.load_model(model_name)
+
+
 class SpeechToText:
     @staticmethod
     def check_ffmpeg() -> bool:
@@ -131,7 +150,8 @@ class SpeechToText:
         if self._local_backend == 'faster-whisper':
             import numpy as np
 
-            audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+            audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+            audio *= 1.0 / 32768.0
             return await asyncio.to_thread(
                 self._transcribe_faster_whisper,
                 model,
@@ -155,28 +175,25 @@ class SpeechToText:
             if self._local_model is None:
                 model_name = self.model if self.model != 'whisper-1' else 'base'
                 if self._local_backend == 'faster-whisper':
-                    from faster_whisper import WhisperModel
-
+                    cpu_threads = min(8, os.cpu_count() or 4)
                     logger.info(
                         "STT_MODEL_LOAD_STARTED backend=faster-whisper model=%s "
-                        "device=cpu compute_type=int8",
+                        "device=cpu compute_type=int8 cpu_threads=%d",
                         model_name,
+                        cpu_threads,
                     )
                     self._local_model = await asyncio.to_thread(
-                        WhisperModel,
+                        _load_faster_whisper_model,
                         model_name,
-                        device="cpu",
-                        compute_type="int8",
+                        cpu_threads,
                     )
                 else:
-                    import whisper
-
                     logger.info(
                         "STT_MODEL_LOAD_STARTED backend=openai-whisper model=%s",
                         model_name,
                     )
                     self._local_model = await asyncio.to_thread(
-                        whisper.load_model,
+                        _load_openai_whisper_model,
                         model_name,
                     )
                 logger.info(
@@ -255,6 +272,8 @@ class SpeechToText:
                     "temperature": 0.0,
                     "condition_on_previous_text": False,
                     "without_timestamps": True,
+                    "word_timestamps": False,
+                    "no_speech_threshold": 0.6,
                     # VAD already segments utterances before transcription.
                     "vad_filter": False,
                 }

@@ -24,13 +24,24 @@ interface CatalogVoice {
   language: string
   langLabel: string
   gender: 'Femenina' | 'Masculina'
-  provider: 'windows_sapi' | 'edge_tts'
+  provider: 'windows_sapi' | 'edge_tts' | 'piper'
   description: string
   sampleText: string
   isLocal: boolean
 }
 
 const VOICE_CATALOG: CatalogVoice[] = [
+  {
+    id: 'piper://helix',
+    name: 'Piper local (automático)',
+    language: 'multi',
+    langLabel: 'Multidioma · descarga bajo demanda',
+    gender: 'Masculina',
+    provider: 'piper',
+    description: 'Open source, sin API key y local. Conserva hasta 6 voces activas en caché.',
+    sampleText: 'Hola, soy la voz local de Piper para HELIX.',
+    isLocal: true,
+  },
   {
     id: 'Microsoft Sabina Desktop - Spanish (Mexico)',
     name: 'Sabina (Windows SAPI)',
@@ -210,6 +221,14 @@ export default function VoiceSection({ settings, onSave }: Props) {
               Elige la voz utilizada en Live Voice y respuestas habladas. Las voces locales de Windows funcionan offline sin conexión; las voces neuronales ofrecen máxima naturalidad ($0).
             </p>
           </div>
+        </div>
+
+        <div className="voice-cache-summary" role="status">
+          <div>
+            <strong>Voces Piper locales</strong>
+            <span>5 voces descargadas · caché máxima de 6 modelos · sin API key</span>
+          </div>
+          <span className="voice-cache-summary__status">LISTAS</span>
         </div>
 
         {/* Filter Pills */}

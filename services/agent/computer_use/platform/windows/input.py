@@ -14,6 +14,16 @@ from typing import Callable
 
 from ...errors import ActionFailed, TaskCancelled
 
+ERROR_ACCESS_DENIED = 5
+WM_KEYDOWN = 0x0100
+WM_KEYUP = 0x0101
+WM_CHAR = 0x0102
+
+
+class SendInputAccessDenied(ActionFailed):
+    """SendInput fue rechazado por UIPI/privilegios (WinError 5)."""
+
+
 ULONG_PTR = ctypes.c_size_t
 
 INPUT_MOUSE = 0
@@ -121,20 +131,146 @@ class _INPUT(ctypes.Structure):
     _fields_ = [("type", wintypes.DWORD), ("union", _INPUTUNION)]
 
 
+class _GUITHREADINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("hwndActive", wintypes.HWND),
+        ("hwndFocus", wintypes.HWND),
+        ("hwndCapture", wintypes.HWND),
+        ("hwndMenuOwner", wintypes.HWND),
+        ("hwndMoveSize", wintypes.HWND),
+        ("hwndCaret", wintypes.HWND),
+        ("rcCaret", wintypes.RECT),
+    ]
+
+
+_USER32_DLL: ctypes.WinDLL | None = None  # type: ignore[name-defined]
+
+
 def _user32() -> ctypes.WinDLL:  # type: ignore[name-defined]
-    return ctypes.windll.user32  # type: ignore[attr-defined]
+    global _USER32_DLL
+    if _USER32_DLL is None:
+        _USER32_DLL = ctypes.WinDLL("user32", use_last_error=True)
+    return _USER32_DLL
 
 
 def _send(inputs: list[_INPUT]) -> None:
     if not inputs:
         return
     array = (_INPUT * len(inputs))(*inputs)
+    ctypes.set_last_error(0)
     sent = _user32().SendInput(len(inputs), array, ctypes.sizeof(_INPUT))
     if int(sent) != len(inputs):
+        err = int(ctypes.get_last_error() or 0)
+        if err == ERROR_ACCESS_DENIED:
+            raise SendInputAccessDenied(
+                "SendInput denegado por UIPI/privilegios (error 5)."
+            )
         raise ActionFailed(
             "SendInput no pudo inyectar la entrada; otra aplicación puede "
             "estar bloqueando la entrada sintética."
         )
+
+
+def _ensure_window_focus(hwnd: int) -> None:
+    """Asegura que ``hwnd`` reciba el foco explícito antes de SendInput."""
+    if not hwnd:
+        return
+    user32 = _user32()
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    fg = int(user32.GetForegroundWindow() or 0)
+    if fg == int(hwnd):
+        return
+    if user32.IsIconic(wintypes.HWND(hwnd)):
+        user32.ShowWindow(wintypes.HWND(hwnd), 9)  # SW_RESTORE
+    user32.SetForegroundWindow(wintypes.HWND(hwnd))
+    if int(user32.GetForegroundWindow() or 0) != int(hwnd):
+        current_tid = int(kernel32.GetCurrentThreadId() or 0)
+        target_tid = int(user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), None) or 0)
+        if current_tid and target_tid and current_tid != target_tid:
+            user32.AttachThreadInput(current_tid, target_tid, True)
+            try:
+                user32.BringWindowToTop(wintypes.HWND(hwnd))
+                user32.SetForegroundWindow(wintypes.HWND(hwnd))
+            finally:
+                user32.AttachThreadInput(current_tid, target_tid, False)
+    time.sleep(0.03)
+
+
+def _resolve_message_target(hwnd: int) -> int:
+    """Obtiene el control con foco dentro de ``hwnd`` para mensajes de ventana."""
+    user32 = _user32()
+    target_tid = int(user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), None) or 0)
+    if target_tid:
+        info = _GUITHREADINFO()
+        info.cbSize = ctypes.sizeof(_GUITHREADINFO)
+        if user32.GetGUIThreadInfo(target_tid, ctypes.byref(info)) and info.hwndFocus:
+            return int(info.hwndFocus)
+    return int(hwnd)
+
+
+def _post_message(hwnd: int, msg: int, wparam: int, lparam: int) -> None:
+    ctypes.set_last_error(0)
+    ok = _user32().PostMessageW(
+        wintypes.HWND(hwnd),
+        wintypes.UINT(msg),
+        wintypes.WPARAM(wparam),
+        wintypes.LPARAM(lparam),
+    )
+    if not ok:
+        err = int(ctypes.get_last_error() or 0)
+        if err == ERROR_ACCESS_DENIED:
+            raise SendInputAccessDenied(
+                "PostMessageW denegado por UIPI/privilegios (error 5)."
+            )
+        raise ActionFailed(f"PostMessageW falló con error {err}.")
+
+
+def _send_text_via_messages(
+    hwnd: int,
+    text: str,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+) -> None:
+    target = _resolve_message_target(hwnd)
+    for character in text:
+        _check_cancelled(cancelled)
+        if character == "\n":
+            _post_message(target, WM_KEYDOWN, _VK["enter"], 1)
+            _post_message(target, WM_KEYUP, _VK["enter"], 0xC0000001)
+            continue
+        if character == "\t":
+            _post_message(target, WM_KEYDOWN, _VK["tab"], 1)
+            _post_message(target, WM_KEYUP, _VK["tab"], 0xC0000001)
+            continue
+        for unit in _utf16_units(character):
+            _check_cancelled(cancelled)
+            _post_message(target, WM_CHAR, unit, 1)
+        time.sleep(0.001)
+    _check_cancelled(cancelled)
+
+
+def _send_key_via_messages(
+    hwnd: int,
+    virtual_keys: list[int],
+    *,
+    cancelled: Callable[[], bool] | None = None,
+) -> None:
+    target = _resolve_message_target(hwnd)
+    try:
+        for vk in virtual_keys:
+            _check_cancelled(cancelled)
+            _post_message(target, WM_KEYDOWN, vk, 1)
+            time.sleep(0.01)
+    finally:
+        for vk in reversed(virtual_keys):
+            try:
+                _post_message(target, WM_KEYUP, vk, 0xC0000001)
+            except ActionFailed:
+                pass
+            time.sleep(0.01)
+    _check_cancelled(cancelled)
 
 
 def _check_cancelled(cancelled: Callable[[], bool] | None) -> None:
@@ -192,29 +328,37 @@ def _mouse_input(flags: int, dx: int = 0, dy: int = 0, data: int = 0) -> _INPUT:
 def type_text(
     text: str,
     *,
+    hwnd: int | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> None:
     """Escribe texto Unicode carácter a carácter, respetando la cancelación."""
     if not isinstance(text, str) or not text:
         return
-    for character in text:
-        _check_cancelled(cancelled)
-        if character == "\n":
-            _send([_key_input(_VK["enter"], up=False), _key_input(_VK["enter"], up=True)])
-            continue
-        if character == "\t":
-            _send([_key_input(_VK["tab"], up=False), _key_input(_VK["tab"], up=True)])
-            continue
-        for unit in _utf16_units(character):
+    if hwnd is not None:
+        _ensure_window_focus(hwnd)
+    try:
+        for character in text:
             _check_cancelled(cancelled)
-            _send(
-                [
-                    _key_input(0, up=False, unicode_scan=unit),
-                    _key_input(0, up=True, unicode_scan=unit),
-                ]
-            )
-        time.sleep(0.001)
-    _check_cancelled(cancelled)
+            if character == "\n":
+                _send([_key_input(_VK["enter"], up=False), _key_input(_VK["enter"], up=True)])
+                continue
+            if character == "\t":
+                _send([_key_input(_VK["tab"], up=False), _key_input(_VK["tab"], up=True)])
+                continue
+            for unit in _utf16_units(character):
+                _check_cancelled(cancelled)
+                _send(
+                    [
+                        _key_input(0, up=False, unicode_scan=unit),
+                        _key_input(0, up=True, unicode_scan=unit),
+                    ]
+                )
+            time.sleep(0.001)
+        _check_cancelled(cancelled)
+    except SendInputAccessDenied:
+        if hwnd is None:
+            raise
+        _send_text_via_messages(hwnd, text, cancelled=cancelled)
 
 
 def _utf16_units(character: str) -> list[int]:
@@ -225,6 +369,7 @@ def _utf16_units(character: str) -> list[int]:
 def press_key(
     combo: str,
     *,
+    hwnd: int | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> None:
     """Pulsa una tecla o combinación, por ejemplo ``ctrl+shift+s``."""
@@ -232,18 +377,28 @@ def press_key(
     if not keys:
         raise ActionFailed("La combinación de teclas está vacía.")
     virtual_keys = [_virtual_key(key) for key in keys]
+    if hwnd is not None:
+        _ensure_window_focus(hwnd)
     try:
-        for vk in virtual_keys:
-            _check_cancelled(cancelled)
-            _send([_key_input(vk, up=False)])
-            time.sleep(0.01)
-    finally:
-        # Las teclas pulsadas se liberan aunque la cancelación haya cortado la
-        # combinación para no dejar modificadores pegados.
-        for vk in reversed(virtual_keys):
-            _send([_key_input(vk, up=True)])
-            time.sleep(0.01)
-    _check_cancelled(cancelled)
+        try:
+            for vk in virtual_keys:
+                _check_cancelled(cancelled)
+                _send([_key_input(vk, up=False)])
+                time.sleep(0.01)
+        finally:
+            # Las teclas pulsadas se liberan aunque la cancelación haya cortado la
+            # combinación para no dejar modificadores pegados.
+            for vk in reversed(virtual_keys):
+                try:
+                    _send([_key_input(vk, up=True)])
+                except SendInputAccessDenied:
+                    raise
+                time.sleep(0.01)
+        _check_cancelled(cancelled)
+    except SendInputAccessDenied:
+        if hwnd is None or any(vk in {0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5} for vk in virtual_keys):
+            raise
+        _send_key_via_messages(hwnd, virtual_keys, cancelled=cancelled)
 
 
 def _virtual_key(key: str) -> int:
@@ -355,3 +510,39 @@ def drag(
         # El botón se suelta incluso si la cancelación interrumpe el arrastre.
         _send([_mouse_input(MOUSEEVENTF_LEFTUP)])
     _check_cancelled(cancelled)
+
+
+def lock_physical_mouse() -> bool:
+    """Inmoviliza el mouse físico del usuario dejando pasar SendInput."""
+    try:
+        from ....computer_runtime.native import lock_physical_mouse as _lock
+    except ImportError:
+        from computer_runtime.native import lock_physical_mouse as _lock  # type: ignore
+    return bool(_lock())
+
+
+def unlock_physical_mouse() -> None:
+    """Libera el hook de bloqueo del mouse físico."""
+    try:
+        from ....computer_runtime.native import unlock_physical_mouse as _unlock
+    except ImportError:
+        from computer_runtime.native import unlock_physical_mouse as _unlock  # type: ignore
+    _unlock()
+
+
+def hide_system_cursor() -> bool:
+    """Oculta el cursor del sistema e inmoviliza el mouse físico."""
+    try:
+        from ....computer_runtime.native import hide_system_cursor as _hide
+    except ImportError:
+        from computer_runtime.native import hide_system_cursor as _hide  # type: ignore
+    return bool(_hide())
+
+
+def restore_system_cursor() -> bool:
+    """Restaura el cursor del sistema y libera el mouse físico."""
+    try:
+        from ....computer_runtime.native import restore_system_cursor as _restore
+    except ImportError:
+        from computer_runtime.native import restore_system_cursor as _restore  # type: ignore
+    return bool(_restore())

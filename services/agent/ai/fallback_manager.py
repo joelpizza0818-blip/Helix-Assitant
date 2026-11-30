@@ -105,9 +105,13 @@ class FallbackManager:
         allow_cross_provider: bool | None = None,
     ) -> Any:
         cross_provider_enabled = (
-            self.cross_provider_fallback
-            if allow_cross_provider is None
-            else allow_cross_provider
+            False
+            if getattr(requirements, "strict_model_route", False)
+            else (
+                self.cross_provider_fallback
+                if allow_cross_provider is None
+                else allow_cross_provider
+            )
         )
         execution_failed_models = context.setdefault(
             "_execution_failed_models",
@@ -144,6 +148,10 @@ class FallbackManager:
             exclude=[],
             prefer_last_key=prefer_last_key,
         )
+        # If strict_model_route or preferred_provider is enforced, don't jump to other providers initially
+        if getattr(requirements, "strict_model_route", False) and getattr(requirements, "preferred_provider", None):
+            candidates = [c for c in candidates if c.provider_id == requirements.preferred_provider]
+
         available_candidates = [
             option for option in candidates if not is_blocked(option)
         ]
@@ -177,6 +185,15 @@ class FallbackManager:
                 )
         if not candidate:
             configured_providers = self.key_manager.get_configured_providers()
+            # Check if we're locked to a keyless provider that isn't available
+            strict_provider = getattr(self.model_router, "strict_default_provider", False)
+            locked_provider = getattr(self.model_router, "default_provider", None)
+            _KEYLESS_PROVIDERS = {"copilot", "openai_codex", "opencode", "claude_code", "llama_server", "ollama", "antigravity"}
+            if strict_provider and locked_provider in _KEYLESS_PROVIDERS:
+                raise RuntimeError(
+                    f"El proveedor seleccionado '{locked_provider}' no está disponible o no tiene sesión activa. "
+                    f"Reconecta tu cuenta en Ajustes → IA → Proveedores, o selecciona otro proveedor."
+                )
             if not configured_providers:
                 raise RuntimeError(
                     "No AI provider API keys are configured. Use Save & Validate "
@@ -239,10 +256,24 @@ class FallbackManager:
                     latency_ms,
                 )
                 if task_id:
-                    await self.event_bus.publish(
-                        "MODEL_REQUEST",
-                        {**request_payload, "status": "succeeded", "latency_ms": latency_ms},
-                    )
+                    usage = getattr(result, "usage", None)
+                    usage_payload = {}
+                    if usage is not None:
+                        usage_payload = {
+                            "prompt_tokens": int(getattr(usage, "prompt_tokens", 0) or 0),
+                            "completion_tokens": int(getattr(usage, "completion_tokens", 0) or 0),
+                            "total_tokens": int(getattr(usage, "total_tokens", 0) or 0),
+                        }
+                    success_payload = {
+                        **request_payload,
+                        "status": "succeeded",
+                        "latency_ms": latency_ms,
+                        "usage": usage_payload,
+                    }
+                    resolved_model = getattr(result, "model", None)
+                    if resolved_model:
+                        success_payload["resolved_model"] = str(resolved_model)
+                    await self.event_bus.publish("MODEL_REQUEST", success_payload)
                 return result
             except Exception as error:
                 latency_ms = round((time.perf_counter() - started_at) * 1000)
@@ -453,6 +484,16 @@ class FallbackManager:
 
         await self.event_bus.publish("PROVIDER_FAILED", {"requirements": requirements.__dict__})
         detail = f" Last error: {last_error.code}." if last_error else ""
+        # If locked to a keyless provider and all its models failed, give a clear user-facing error
+        strict_provider = getattr(self.model_router, "strict_default_provider", False)
+        locked_provider = getattr(self.model_router, "default_provider", None)
+        _KEYLESS_PROVIDERS = {"copilot", "openai_codex", "opencode", "claude_code", "llama_server", "ollama"}
+        if strict_provider and locked_provider in _KEYLESS_PROVIDERS:
+            last_msg = f" ({last_error.message[:400]})" if last_error else ""
+            raise RuntimeError(
+                f"El proveedor '{locked_provider}' no pudo completar la solicitud tras {attempts} intento(s).{last_msg} "
+                f"Verifica tu sesión en Ajustes → IA → Proveedores o selecciona otro proveedor."
+            ) from last_error
         raise RuntimeError(
             f"ProviderExhaustedError: All {attempts} compatible model/key attempts "
             f"were exhausted.{detail}"

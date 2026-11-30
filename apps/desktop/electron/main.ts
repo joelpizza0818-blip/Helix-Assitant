@@ -39,14 +39,26 @@ import {
   isTrustedRendererRequest,
 } from './media-permissions'
 import {
-  buildCursorUpdateScript,
-  buildDesktopCursorHtml,
-  cursorPointInDisplay,
-  highlightRectInDisplay,
+  buildCardUpdateScript,
+  buildComputerCardHtml,
+  buildComputerOverlayHtml,
+  buildCursorUpdateScript as buildComputerCursorUpdateScript,
+  buildFrameUpdateScript,
+  cursorSizeForScale,
+  cursorStateFromDesktopAction,
+  displayForLogicalPoint,
+  isValidPoint,
+  isValidRect,
+  logicalPointFromDesktopCursor,
+  logicalRectFromDesktopHighlight,
   matchDisplayForScreenBounds,
-  parseDesktopCursorEvent,
-  type DesktopCursorState,
-} from './desktop-cursor-overlay'
+  parseCursorPayload,
+  parseDesktopCursorPayload,
+  parseFramePayload,
+  pointToDisplay,
+  rectToDisplay,
+  type Point,
+} from './computer-use-overlay'
 import { executeSandboxScript } from './sandbox-runner'
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
@@ -100,13 +112,22 @@ let floatingWindow: BrowserWindow | null = null
 let toolboxWindow: BrowserWindow | null = null
 let confirmationWindow: BrowserWindow | null = null
 let agentsWindow: BrowserWindow | null = null
-let desktopPreviewWindow: BrowserWindow | null = null
+let orchestrationWindow: BrowserWindow | null = null
 let desktopControlIndicatorWindow: BrowserWindow | null = null
-let desktopCursorWindow: BrowserWindow | null = null
 let codePreviewWindow: BrowserWindow | null = null
-let desktopCursorDisplayId: number | null = null
-let desktopCursorReady = false
-let pendingDesktopCursor: DesktopCursorState | null = null
+let computerRuntimeOverlayWindows: BrowserWindow[] = []
+let computerRuntimeCardWindow: BrowserWindow | null = null
+let computerRuntimeOverlayReady = false
+let computerRuntimeCardReady = false
+let computerRuntimeCursor: ReturnType<typeof parseCursorPayload> = null
+let computerRuntimeCursorState = 'idle'
+let computerRuntimeFrame: ReturnType<typeof parseFramePayload> = null
+let computerRuntimeCardText = 'ESC para salir'
+// Durante una sesión de Computer Use las ventanas de HELIX se ocultan para que
+// solo se vea el escritorio real y el overlay naranja. Se guarda qué ventanas
+// estaban visibles para restaurarlas al detener la sesión.
+let computerUseUiHidden = false
+let computerUseVisibleWindows: BrowserWindow[] = []
 let trayManager: TrayManager | null = null
 let pythonManager: PythonManager | null = null
 let ipcBridge: IPCBridge | null = null
@@ -206,126 +227,345 @@ function setDesktopControlIndicator(active: boolean): void {
     })
 }
 
-function hideDesktopCursorOverlay(): void {
-  pendingDesktopCursor = null
-  if (desktopCursorWindow && !desktopCursorWindow.isDestroyed()) {
-    desktopCursorWindow.close()
+function ensureComputerRuntimeOverlay(): void {
+  if (computerRuntimeOverlayWindows.length > 0) return
+  const displays = screen.getAllDisplays()
+  for (const display of displays) {
+    const overlay = new BrowserWindow({
+      x: display.bounds.x,
+      y: display.bounds.y,
+      width: Math.max(1, display.bounds.width),
+      height: Math.max(1, display.bounds.height),
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      focusable: false,
+      skipTaskbar: true,
+      hasShadow: false,
+      alwaysOnTop: true,
+      enableLargerThanScreen: true,
+      show: false,
+      title: 'HELIX Computer Use overlay',
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        backgroundThrottling: false,
+      },
+    })
+    overlay.setAlwaysOnTop(true, 'screen-saver')
+    overlay.setIgnoreMouseEvents(true)
+    overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+    overlay.setMenuBarVisibility(false)
+    overlay.on('closed', () => {
+      computerRuntimeOverlayWindows = computerRuntimeOverlayWindows.filter(
+        (window) => window !== overlay,
+      )
+      computerRuntimeOverlayReady = false
+    })
+    void overlay
+      .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildComputerOverlayHtml())}`)
+      .then(() => {
+        if (overlay.isDestroyed()) return
+        applyComputerRuntimeStateToDisplay(display, overlay)
+        overlay.showInactive()
+      })
+      .catch((error: unknown) => {
+        console.error('[Main] Could not load Computer Use overlay:', error)
+        if (!overlay.isDestroyed()) overlay.close()
+      })
+    computerRuntimeOverlayWindows.push(overlay)
   }
-  desktopCursorWindow = null
-  desktopCursorDisplayId = null
-  desktopCursorReady = false
+  computerRuntimeOverlayReady = true
 }
 
-function applyDesktopCursorState(
-  state: DesktopCursorState,
+function applyComputerRuntimeStateToDisplay(
   display: Electron.Display,
+  overlay: BrowserWindow,
 ): void {
-  const overlay = desktopCursorWindow
-  if (!overlay || overlay.isDestroyed() || !desktopCursorReady) return
-  const point = cursorPointInDisplay(display, state.screenBounds, state.cursor)
-  const highlightRect = state.highlight
-    ? highlightRectInDisplay(display, state.screenBounds, state.highlight)
-    : null
-  void overlay.webContents
-    .executeJavaScript(buildCursorUpdateScript(state, point, highlightRect), true)
-    .catch((error: unknown) => {
-      console.error('[Main] Could not update the desktop cursor overlay:', error)
-    })
+  if (overlay.isDestroyed() || !computerRuntimeOverlayReady) return
+  const cursor = computerRuntimeCursor
+  const script: string[] = []
+  if (cursor) {
+    const globalPoint: Point | null = cursor.logical ?? null
+    if (globalPoint && isValidPoint(globalPoint)) {
+      const local = pointToDisplay(globalPoint, display)
+      const inside = local.x >= -20 && local.y >= -20
+        && local.x <= display.bounds.width + 20
+        && local.y <= display.bounds.height + 20
+      if (inside) {
+        script.push(buildComputerCursorUpdateScript(
+          local,
+          cursor.released ? 'release' : computerRuntimeCursorState,
+          cursorSizeForScale(display.scaleFactor),
+        ))
+      } else {
+        script.push('if (window.__helixComputerOverlay) window.__helixComputerOverlay.hideCursor();')
+      }
+    }
+  } else {
+    script.push('if (window.__helixComputerOverlay) window.__helixComputerOverlay.hideCursor();')
+  }
+  const frame = computerRuntimeFrame
+  if (frame?.visible && frame.logical && isValidRect(frame.logical)) {
+    const localFrame = rectToDisplay(frame.logical, display)
+    script.push(buildFrameUpdateScript(localFrame, frame.warning ?? ''))
+  } else {
+    script.push(buildFrameUpdateScript(null, ''))
+  }
+  void overlay.webContents.executeJavaScript(script.join('\n'), true).catch(() => undefined)
   if (!overlay.isVisible()) overlay.showInactive()
 }
 
-function ensureDesktopCursorWindow(display: Electron.Display): BrowserWindow {
-  if (desktopCursorWindow && !desktopCursorWindow.isDestroyed()) {
-    return desktopCursorWindow
-  }
-
-  const overlay = new BrowserWindow({
-    x: display.bounds.x,
-    y: display.bounds.y,
-    width: Math.max(1, display.bounds.width),
-    height: Math.max(1, display.bounds.height),
-    frame: false,
-    transparent: true,
-    backgroundColor: '#00000000',
-    resizable: false,
-    movable: false,
-    minimizable: false,
-    maximizable: false,
-    fullscreenable: false,
-    focusable: false,
-    skipTaskbar: true,
-    hasShadow: false,
-    alwaysOnTop: true,
-    enableLargerThanScreen: true,
-    show: false,
-    title: 'HELIX cursor',
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      backgroundThrottling: false,
-    },
+function applyComputerRuntimeState(): void {
+  if (!computerRuntimeOverlayReady) return
+  const windows = screen.getAllDisplays()
+  computerRuntimeOverlayWindows.forEach((overlay, index) => {
+    const display = windows[index]
+    if (display) applyComputerRuntimeStateToDisplay(display, overlay)
   })
-  desktopCursorWindow = overlay
-  desktopCursorDisplayId = display.id
-  desktopCursorReady = false
-  overlay.setAlwaysOnTop(true, 'screen-saver')
-  overlay.setIgnoreMouseEvents(true)
-  overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-  overlay.setMenuBarVisibility(false)
-  overlay.on('closed', () => {
-    if (desktopCursorWindow === overlay) {
-      desktopCursorWindow = null
-      desktopCursorDisplayId = null
-      desktopCursorReady = false
-    }
-  })
-
-  void overlay
-    .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildDesktopCursorHtml())}`)
-    .then(() => {
-      if (overlay.isDestroyed()) return
-      desktopCursorReady = true
-      const target = screen.getAllDisplays().find(
-        (candidate) => candidate.id === desktopCursorDisplayId,
-      ) ?? display
-      overlay.setBounds(target.bounds)
-      overlay.showInactive()
-      if (pendingDesktopCursor) {
-        applyDesktopCursorState(pendingDesktopCursor, target)
-      }
-    })
-    .catch((error: unknown) => {
-      console.error('[Main] Could not display the desktop cursor overlay:', error)
-      if (desktopCursorWindow === overlay) {
-        desktopCursorWindow = null
-        desktopCursorDisplayId = null
-        desktopCursorReady = false
-      }
-      if (!overlay.isDestroyed()) overlay.close()
-    })
-  return overlay
 }
 
-function updateDesktopCursorOverlay(payload: unknown): void {
-  const state = parseDesktopCursorEvent(payload)
-  if (!state || (!state.cursor.visible && !state.highlight)) {
-    hideDesktopCursorOverlay()
+/**
+ * El primer evento puede llegar antes de que `loadURL` resuelva y el DOM del
+ * overlay exista. Reaplicar el estado tras la carga evita que el primer cursor
+ * o frame se pinte en el vacío y que la interfaz parezca no aparecer.
+ */
+function scheduleComputerRuntimeOverlayPaint(): void {
+  setTimeout(() => applyComputerRuntimeState(), 80)
+  setTimeout(() => applyComputerRuntimeState(), 250)
+}
+
+function ensureComputerRuntimeCard(display?: Electron.Display): void {
+  const target = display ?? screen.getPrimaryDisplay()
+  const work = target.workArea
+  const width = 210
+  const height = 40
+  if (!computerRuntimeCardWindow || computerRuntimeCardWindow.isDestroyed()) {
+    const card = new BrowserWindow({
+      x: work.x + Math.max(0, work.width - width - 18),
+      y: work.y + 18,
+      width,
+      height,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      focusable: false,
+      skipTaskbar: true,
+      hasShadow: false,
+      alwaysOnTop: true,
+      show: false,
+      title: 'HELIX Computer Use controls',
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        backgroundThrottling: false,
+      },
+    })
+    card.setAlwaysOnTop(true, 'screen-saver')
+    card.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+    card.setIgnoreMouseEvents(false)
+    card.webContents.on('will-navigate', (event, url) => {
+      if (!url.startsWith('helix-computer-runtime:exit')) return
+      event.preventDefault()
+      ipcBridge?.sendComputerRuntimeCommand('COMPUTER_RUNTIME_STOP', {
+        reason: 'Botón Salir del overlay',
+      })
+      hideComputerRuntimeOverlay()
+    })
+    card.on('closed', () => {
+      if (computerRuntimeCardWindow === card) {
+        computerRuntimeCardWindow = null
+        computerRuntimeCardReady = false
+      }
+    })
+    void card
+      .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildComputerCardHtml())}`)
+      .then(() => {
+        if (card.isDestroyed()) return
+        computerRuntimeCardReady = true
+        void card.webContents
+          .executeJavaScript(buildCardUpdateScript(true, computerRuntimeCardText), true)
+          .catch(() => undefined)
+        card.showInactive()
+      })
+      .catch((error: unknown) => {
+        console.error('[Main] Could not load Computer Use card:', error)
+        if (!card.isDestroyed()) card.close()
+      })
+    computerRuntimeCardWindow = card
+  } else if (computerRuntimeCardReady) {
+    void computerRuntimeCardWindow.webContents
+      .executeJavaScript(buildCardUpdateScript(true, computerRuntimeCardText), true)
+      .catch(() => undefined)
+    computerRuntimeCardWindow.showInactive()
+  }
+}
+
+function hideComputerRuntimeOverlay(): void {
+  for (const overlay of computerRuntimeOverlayWindows) {
+    if (!overlay.isDestroyed()) overlay.close()
+  }
+  computerRuntimeOverlayWindows = []
+  computerRuntimeOverlayReady = false
+  if (computerRuntimeCardWindow && !computerRuntimeCardWindow.isDestroyed()) {
+    computerRuntimeCardWindow.close()
+  }
+  computerRuntimeCardWindow = null
+  computerRuntimeCardReady = false
+  computerRuntimeCursor = null
+  computerRuntimeCursorState = 'idle'
+  computerRuntimeFrame = null
+}
+
+function hideHelixUiForComputerUse(): void {
+  if (computerUseUiHidden) return
+  const candidates = [
+    floatingWindow,
+    toolboxWindow,
+    confirmationWindow,
+    agentsWindow,
+    orchestrationWindow,
+    desktopControlIndicatorWindow,
+    codePreviewWindow,
+  ]
+  computerUseVisibleWindows = candidates.filter(
+    (window): window is BrowserWindow =>
+      Boolean(window && !window.isDestroyed() && window.isVisible()),
+  )
+  for (const window of computerUseVisibleWindows) window.hide()
+  computerUseUiHidden = true
+}
+
+function restoreHelixUiAfterComputerUse(): void {
+  computerUseUiHidden = false
+  for (const window of computerUseVisibleWindows) {
+    if (window && !window.isDestroyed()) window.show()
+  }
+  computerUseVisibleWindows = []
+}
+
+/**
+ * Compatibilidad con los eventos `DESKTOP_CURSOR` que el loop ReAct todavía
+ * publica para los backends de escritorio. El overlay nuevo consume coordenadas
+ * lógicas globales, así que convertimos el cursor y el resaltado normalizados
+ * antes de alimentar el mismo estado que el Computer Use Runtime.
+ */
+function handleDesktopCursorEvent(payload: Record<string, unknown>): void {
+  const legacy = parseDesktopCursorPayload(payload)
+  if (!legacy) return
+  const display = matchDisplayForScreenBounds(screen.getAllDisplays(), legacy.screenBounds)
+    ?? screen.getPrimaryDisplay()
+  const state = cursorStateFromDesktopAction(legacy.action, legacy.clicked)
+  computerRuntimeCursor = legacy.cursor.visible
+    ? {
+        logical: logicalPointFromDesktopCursor(legacy, display),
+        state,
+        display_id: String(display.id),
+      }
+    : null
+  computerRuntimeCursorState = legacy.cursor.visible ? state : 'idle'
+  computerRuntimeFrame = legacy.highlight?.visible
+    ? {
+        visible: true,
+        logical: logicalRectFromDesktopHighlight(legacy, display),
+        display_id: String(display.id),
+        warning: '',
+      }
+    : null
+  ensureComputerRuntimeOverlay()
+  applyComputerRuntimeState()
+}
+
+function handleComputerRuntimeEvent(payload: Record<string, unknown>): void {
+  const kind = typeof payload.kind === 'string' ? payload.kind : ''
+  const body = payload.payload && typeof payload.payload === 'object'
+    ? payload.payload as Record<string, unknown>
+    : {}
+  if (kind === 'cursor') {
+    const parsed = parseCursorPayload(body)
+    if (parsed?.logical) {
+      computerRuntimeCursor = parsed
+      ensureComputerRuntimeOverlay()
+      applyComputerRuntimeState()
+      scheduleComputerRuntimeOverlayPaint()
+    }
     return
   }
-  const display = matchDisplayForScreenBounds(
-    screen.getAllDisplays(),
-    state.screenBounds,
-  ) ?? screen.getPrimaryDisplay()
-  pendingDesktopCursor = state
-
-  const overlay = ensureDesktopCursorWindow(display)
-  if (overlay.isDestroyed()) return
-  if (display.id !== desktopCursorDisplayId) {
-    overlay.setBounds(display.bounds)
-    desktopCursorDisplayId = display.id
+  if (kind === 'pulse') {
+    const animation = typeof body.animation === 'string' ? body.animation : ''
+    computerRuntimeCursorState = animation || 'idle'
+    applyComputerRuntimeState()
+    return
   }
-  applyDesktopCursorState(state, display)
+  if (kind === 'target') {
+    computerRuntimeCursorState = 'target'
+    applyComputerRuntimeState()
+    return
+  }
+  if (kind === 'frame') {
+    computerRuntimeFrame = parseFramePayload(body)
+    ensureComputerRuntimeOverlay()
+    applyComputerRuntimeState()
+    scheduleComputerRuntimeOverlayPaint()
+    return
+  }
+  if (kind === 'card') {
+    if (body.visible === true) {
+      computerRuntimeCardText = typeof body.text === 'string'
+        ? body.text
+        : 'ESC para salir'
+      ensureComputerRuntimeCard()
+    } else if (computerRuntimeCardWindow && !computerRuntimeCardWindow.isDestroyed()) {
+      computerRuntimeCardWindow.close()
+      computerRuntimeCardWindow = null
+      computerRuntimeCardReady = false
+    }
+    return
+  }
+  if (kind === 'warning') {
+    const reason = typeof body.reason === 'string' ? body.reason.slice(0, 80) : ''
+    if (reason) {
+      computerRuntimeCardText = reason
+      if (!computerRuntimeCardWindow || computerRuntimeCardWindow.isDestroyed()) {
+        ensureComputerRuntimeCard()
+      } else if (computerRuntimeCardReady) {
+        void computerRuntimeCardWindow.webContents
+          .executeJavaScript(buildCardUpdateScript(true, computerRuntimeCardText), true)
+          .catch(() => undefined)
+        computerRuntimeCardWindow.showInactive()
+      }
+    }
+    return
+  }
+  if (kind === 'state' || kind === 'status') {
+    if (kind === 'status') {
+      if (body.event === 'started') {
+        hideHelixUiForComputerUse()
+      } else if (body.event === 'stopped') {
+        hideComputerRuntimeOverlay()
+        restoreHelixUiAfterComputerUse()
+      }
+      // 'cancelled' cancela solo la acción en curso: la sesión sigue activa.
+    }
+    return
+  }
+  if (kind === 'action_result') {
+    const status = typeof body.status === 'string' ? body.status : ''
+    if (status === 'cancelled') computerRuntimeCursorState = 'cancel'
+    applyComputerRuntimeState()
+  }
 }
 
 const MAX_LOG_BUFFER_LINES = 2000
@@ -732,48 +972,6 @@ function createToolboxWindow(): BrowserWindow {
   return win
 }
 
-function showDesktopPreviewWindow(): void {
-  if (!desktopPreviewWindow || desktopPreviewWindow.isDestroyed()) {
-    const area = screen.getPrimaryDisplay().workArea
-    desktopPreviewWindow = new BrowserWindow({
-      width: Math.min(1100, area.width),
-      height: Math.min(760, area.height),
-      minWidth: 640,
-      minHeight: 420,
-      show: false,
-      backgroundColor: '#090909',
-      title: 'HELIX desktop preview',
-      icon: APP_ICON_PATH,
-      webPreferences: {
-        preload: path.join(__dirname, 'preload.js'),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: false,
-      },
-    })
-    const preview = desktopPreviewWindow
-    preview.on('closed', () => {
-      if (desktopPreviewWindow === preview) {
-        desktopPreviewWindow = null
-      }
-      if (activeDesktopTaskId) {
-        const taskId = activeDesktopTaskId
-        activeDesktopTaskId = null
-        try {
-          ipcBridge?.cancelTask(taskId)
-        } catch (error) {
-          console.error('[Main] Could not cancel desktop task after closing preview:', error)
-        }
-      }
-      setDesktopControlIndicator(false)
-      hideDesktopCursorOverlay()
-    })
-    loadWithRetry(preview, `${RENDERER_URL}#desktop-preview`)
-  }
-  if (desktopPreviewWindow.isMinimized()) desktopPreviewWindow.restore()
-  desktopPreviewWindow.show()
-}
-
 function openCodePreviewWindow(html: string, title?: string): void {
   const area = screen.getPrimaryDisplay().workArea
   if (!codePreviewWindow || codePreviewWindow.isDestroyed()) {
@@ -934,6 +1132,7 @@ async function startPythonAgent(): Promise<void> {
 
 
 function showToolboxWindow(): void {
+  if (computerUseUiHidden) return
   if (!toolboxWindow || toolboxWindow.isDestroyed()) {
     toolboxWindow = createToolboxWindow()
     ipcBridge?.setToolboxWindow(toolboxWindow)
@@ -944,6 +1143,7 @@ function showToolboxWindow(): void {
 }
 
 function showAgentsWindow(): void {
+  if (computerUseUiHidden) return
   if (!agentsWindow || agentsWindow.isDestroyed()) {
     agentsWindow = createAgentsWindow()
     ipcBridge?.setAgentsWindow(agentsWindow)
@@ -953,7 +1153,126 @@ function showAgentsWindow(): void {
   agentsWindow.focus()
 }
 
+function createOrchestrationWindow(): BrowserWindow {
+  const anchor = floatingWindow && !floatingWindow.isDestroyed()
+    ? floatingWindow.getBounds()
+    : null
+  const fallback = screen.getPrimaryDisplay().workArea
+  const area = anchor
+    ? screen.getDisplayNearestPoint({ x: anchor.x, y: anchor.y }).workArea
+    : fallback
+  const width = Math.min(360, area.width)
+  const height = Math.min(380, area.height)
+  let x = anchor ? anchor.x - width - 12 : area.x + 16
+  const y = anchor ? anchor.y + Math.max(0, anchor.height - height) : area.y + 16
+  if (x < area.x) {
+    x = anchor ? anchor.x + anchor.width + 12 : area.x
+  }
+  x = Math.max(area.x, Math.min(x, area.x + area.width - width))
+  const boundedY = Math.max(area.y, Math.min(y, area.y + area.height - height))
+
+  const win = new BrowserWindow({
+    width,
+    height,
+    x,
+    y: boundedY,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    show: false,
+    backgroundColor: '#00000000',
+    icon: APP_ICON_PATH,
+    title: 'HELIX Orchestration Graph',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  })
+  loadWithRetry(win, `${RENDERER_URL}#orchestration`)
+  win.on('closed', () => {
+    if (orchestrationWindow === win) orchestrationWindow = null
+    ipcBridge?.setOrchestrationWindow(null)
+  })
+  return win
+}
+
+const activeOrchestrationAgents = new Set<string>()
+let orchestrationAutoOpened = false
+let orchestrationAutoCloseTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearOrchestrationAutoCloseTimer(): void {
+  if (orchestrationAutoCloseTimer !== null) {
+    clearTimeout(orchestrationAutoCloseTimer)
+    orchestrationAutoCloseTimer = null
+  }
+}
+
+function scheduleOrchestrationAutoClose(): void {
+  if (!orchestrationAutoOpened || activeOrchestrationAgents.size > 0) return
+  clearOrchestrationAutoCloseTimer()
+  orchestrationAutoCloseTimer = setTimeout(() => {
+    orchestrationAutoCloseTimer = null
+    if (orchestrationAutoOpened && activeOrchestrationAgents.size === 0) {
+      orchestrationAutoOpened = false
+      closeOrchestrationWindow()
+    }
+  }, 1200)
+}
+
+function closeOrchestrationWindow(): void {
+  clearOrchestrationAutoCloseTimer()
+  orchestrationAutoOpened = false
+  if (orchestrationWindow && !orchestrationWindow.isDestroyed()) {
+    const windowToClose = orchestrationWindow
+    orchestrationWindow = null
+    windowToClose.destroy()
+  }
+}
+
+function showOrchestrationWindow(options: { focus?: boolean; autoOpened?: boolean } = {}): void {
+  if (computerUseUiHidden) return
+  clearOrchestrationAutoCloseTimer()
+  const wasVisible = Boolean(
+    orchestrationWindow && !orchestrationWindow.isDestroyed() && orchestrationWindow.isVisible()
+  )
+  if (options.autoOpened) {
+    if (!wasVisible) {
+      orchestrationAutoOpened = true
+    }
+  } else {
+    orchestrationAutoOpened = false
+  }
+  if (!orchestrationWindow || orchestrationWindow.isDestroyed()) {
+    orchestrationWindow = createOrchestrationWindow()
+    ipcBridge?.setOrchestrationWindow(orchestrationWindow)
+  }
+  if (orchestrationWindow.isMinimized()) orchestrationWindow.restore()
+  if (options.focus) {
+    orchestrationWindow.show()
+    orchestrationWindow.focus()
+  } else {
+    orchestrationWindow.showInactive()
+  }
+}
+
+function toggleOrchestrationWindow(): void {
+  if (
+    orchestrationWindow
+    && !orchestrationWindow.isDestroyed()
+    && orchestrationWindow.isVisible()
+  ) {
+    closeOrchestrationWindow()
+    return
+  }
+  showOrchestrationWindow({ focus: true })
+}
+
 function showFloatingWindow(): void {
+  if (computerUseUiHidden) return
   if (!floatingWindow || floatingWindow.isDestroyed()) {
     floatingWindow = createFloatingWindow()
     ipcBridge?.setMainWindow(floatingWindow)
@@ -969,96 +1288,61 @@ function setupIPC(): void {
   ipcBridge = new IPCBridge()
   ipcBridge.onSettingsApplied(applyDesktopSettings)
   ipcBridge.onAgentEvent((message) => {
+    if (message.type === 'computer_runtime') {
+      handleComputerRuntimeEvent(message.payload as Record<string, unknown>)
+    }
+    if (message.type === 'desktop_cursor') {
+      handleDesktopCursorEvent(message.payload as Record<string, unknown>)
+    }
     if (message.type === 'desktop_control_status') {
+      // Computer Use ahora controla el escritorio real mediante el runtime;
+      // no se abre ningún preview ni se captura una ventana aislada.
       const active = message.payload.active === true
-      const taskId = typeof message.payload.task_id === 'string'
-        ? message.payload.task_id
-        : null
-      if (active && taskId && /^[0-9a-f-]{36}$/i.test(taskId)) {
-        activeDesktopTaskId = taskId
+      if (active) {
         setDesktopControlIndicator(true)
-        showDesktopPreviewWindow()
-      } else if (!active && (!taskId || taskId === activeDesktopTaskId)) {
+      } else if (
+        !message.payload.task_id
+        || message.payload.task_id === activeDesktopTaskId
+      ) {
         setDesktopControlIndicator(false)
-        hideDesktopCursorOverlay()
-      }
-      if (desktopPreviewWindow && !desktopPreviewWindow.isDestroyed()) {
-        desktopPreviewWindow.webContents.send('helix:desktop-control-status', {
-          active,
-          ...(taskId ? { task_id: taskId } : {}),
-          ...(typeof message.payload.action === 'string'
-            ? { action: message.payload.action }
-            : {}),
-          ...(message.payload.desktop_backend === 'windows_host'
-            || message.payload.desktop_backend === 'docker_guest'
-            ? { desktop_backend: message.payload.desktop_backend }
-            : {}),
-        })
       }
     }
     if (
       message.type === 'task_update'
       && typeof message.payload.id === 'string'
-      && message.payload.id === activeDesktopTaskId
       && ['completed', 'failed', 'cancelled'].includes(String(message.payload.status))
     ) {
-      activeDesktopTaskId = null
-      if (desktopPreviewWindow && !desktopPreviewWindow.isDestroyed()) {
-        desktopPreviewWindow.webContents.send('helix:desktop-control-status', {
-          active: false,
-        })
+      if (message.payload.id === activeDesktopTaskId) {
+        activeDesktopTaskId = null
+        setDesktopControlIndicator(false)
       }
-      setDesktopControlIndicator(false)
-      hideDesktopCursorOverlay()
-    }
-    if (message.type === 'desktop_frame') {
-      const { task_id: taskId, image_base64: imageBase64, mime_type: mimeType } = message.payload
-      if (
-        typeof taskId === 'string'
-        && taskId === activeDesktopTaskId
-        && mimeType === 'image/jpeg'
-        && typeof imageBase64 === 'string'
-        && imageBase64.length > 0
-        && imageBase64.length <= 750_000
-      ) {
-        const cursor = message.payload.cursor
-        const source = message.payload.source === 'windows_host'
-          || message.payload.source === 'docker_guest'
-          ? message.payload.source
-          : undefined
-        const windowTitle = typeof message.payload.window_title === 'string'
-          ? message.payload.window_title.slice(0, 200)
-          : undefined
-        const validCursor = cursor !== null
-          && typeof cursor === 'object'
-          && typeof (cursor as Record<string, unknown>).x === 'number'
-          && typeof (cursor as Record<string, unknown>).y === 'number'
-          && typeof (cursor as Record<string, unknown>).visible === 'boolean'
-        const frame = {
-          task_id: taskId,
-          mime_type: 'image/jpeg',
-          image_base64: imageBase64,
-          captured_at: typeof message.payload.captured_at === 'string'
-            ? message.payload.captured_at
-            : new Date().toISOString(),
-          ...(source ? { source } : {}),
-          ...(source === 'windows_host' && windowTitle
-            ? { window_title: windowTitle }
-            : {}),
-          ...(validCursor ? { cursor } : {}),
-        }
-        if (desktopPreviewWindow && !desktopPreviewWindow.isDestroyed()) {
-          desktopPreviewWindow.webContents.send('helix:desktop-frame', frame)
-        }
+      if (orchestrationAutoOpened) {
+        activeOrchestrationAgents.clear()
+        scheduleOrchestrationAutoClose()
       }
     }
-    if (message.type === 'desktop_cursor') {
-      const taskId = message.payload.task_id
+    if (message.type === 'agent_update') {
+      const eventType = String(message.payload.event_type ?? '')
+      const agentId = typeof message.payload.agent_id === 'string'
+        ? message.payload.agent_id
+        : (typeof message.payload.id === 'string' ? message.payload.id : '')
+      const status = String(message.payload.status ?? '').toLowerCase()
       if (
-        typeof taskId === 'string'
-        && taskId === activeDesktopTaskId
+        eventType === 'SUBAGENT_SPAWNED'
+        || eventType === 'AGENT_STARTED'
+        || (eventType === 'SUBAGENT_STATUS_CHANGED' && status === 'running')
+        || eventType === 'AGENT_GROUP_CREATED'
       ) {
-        updateDesktopCursorOverlay(message.payload)
+        if (agentId) activeOrchestrationAgents.add(agentId)
+        showOrchestrationWindow({ autoOpened: true })
+      } else if (
+        eventType === 'AGENT_COMPLETED'
+        || eventType === 'AGENT_FAILED'
+        || eventType === 'AGENT_CANCELLED'
+        || (eventType === 'SUBAGENT_STATUS_CHANGED' && ['completed', 'failed', 'cancelled', 'idle', 'stopped'].includes(status))
+      ) {
+        if (agentId) activeOrchestrationAgents.delete(agentId)
+        scheduleOrchestrationAutoClose()
       }
     }
     if (
@@ -1122,14 +1406,6 @@ function setupIPC(): void {
     }
   })
   ipcBridge.setupHandlers(floatingWindow, toolboxWindow, confirmationWindow, agentsWindow)
-  ipcMain.on('helix:stop-desktop-control', (event) => {
-    if (event.sender !== desktopPreviewWindow?.webContents || !activeDesktopTaskId) return
-    try {
-      ipcBridge?.cancelTask(activeDesktopTaskId)
-    } catch (error) {
-      console.error('[Main] Could not stop desktop control from its preview:', error)
-    }
-  })
   mobileRelayClient = new MobileRelayClient(mobileRelayWorkerConfigPath(), {
     approvePairing: async (deviceName) => {
       const options = {
@@ -1662,6 +1938,7 @@ function applyDesktopSettings(settings: Record<string, unknown>): void {
   const summon = settings.global_summon_shortcut
   if (typeof summon === 'string' && summon.trim()) {
     globalShortcut.register(summon, () => {
+      if (computerUseUiHidden) return
       if (!floatingWindow || floatingWindow.isDestroyed()) return
       if (floatingWindow.isMinimized()) floatingWindow.restore()
       floatingWindow.show()
@@ -1697,9 +1974,6 @@ async function connectWebSocket(retryCount = 0, maxRetries = 15): Promise<void> 
     )
     console.log('[Main] Connected to Python agent WebSocket')
     const settings = await ipcBridge.loadSettings()
-    void ipcBridge.startComputerUseIfNeeded(settings).catch((error: unknown) => {
-      console.error('[Main] Could not prepare Computer Use:', error)
-    })
     try {
       await mobileRelayClient?.initialize(process.env.HELIX_RELAY_WORKER_URL ?? '')
     } catch (error) {
@@ -1825,11 +2099,12 @@ app.whenReady().then(async () => {
     onProgress: (progress) => sendToDesktopWindows('helix:capability-download-progress', progress),
   })
   await capabilityManager.load()
-  try {
-    await capabilityManager.refreshCatalog()
-  } catch (error) {
+  // The cached manifest from load() is enough to create the windows. Refreshing the
+  // signed catalog performs an HTTPS request that can take seconds; keep it in the
+  // background so startup is not blocked while still reporting failures.
+  void capabilityManager.refreshCatalog().catch((error: unknown) => {
     console.error('[Capabilities] Could not refresh the signed capability catalog:', error)
-  }
+  })
 
   // Create windows
   floatingWindow = createFloatingWindow()
@@ -1867,6 +2142,7 @@ app.whenReady().then(async () => {
     trayManager = null
   }
   trayManager?.setOnLeftClick(() => {
+    if (computerUseUiHidden) return
     if (!floatingWindow) return
     if (floatingWindow.isVisible()) {
       floatingWindow.hide()
@@ -1881,7 +2157,7 @@ app.whenReady().then(async () => {
     return Menu.buildFromTemplate([
       {
         label: 'Open HELIX',
-        click: () => { floatingWindow?.show(); floatingWindow?.focus() }
+        click: () => { showFloatingWindow() }
       },
       {
         label: 'Toolbox',
@@ -1890,7 +2166,7 @@ app.whenReady().then(async () => {
       {
         label: 'Task Manager',
         click: () => {
-          floatingWindow?.show()
+          showFloatingWindow()
           floatingWindow?.webContents.send('helix:show-tasks')
         }
       },
@@ -1901,7 +2177,7 @@ app.whenReady().then(async () => {
       { type: 'separator' },
       {
         label: 'Settings',
-        click: () => { toolboxWindow?.show(); toolboxWindow?.focus() }
+        click: () => { showToolboxWindow() }
       },
       { type: 'separator' },
       {
@@ -1958,10 +2234,16 @@ app.on('before-quit', (event) => {
     toolboxWindow?.removeAllListeners('close')
     confirmationWindow?.removeAllListeners('close')
     agentsWindow?.removeAllListeners('close')
+    orchestrationWindow?.removeAllListeners('close')
     if (floatingWindow && !floatingWindow.isDestroyed()) floatingWindow.destroy()
     if (toolboxWindow && !toolboxWindow.isDestroyed()) toolboxWindow.destroy()
     if (confirmationWindow && !confirmationWindow.isDestroyed()) confirmationWindow.destroy()
     if (agentsWindow && !agentsWindow.isDestroyed()) agentsWindow.destroy()
+    if (orchestrationWindow && !orchestrationWindow.isDestroyed()) orchestrationWindow.destroy()
+    ipcBridge?.sendComputerRuntimeCommand('COMPUTER_RUNTIME_STOP', {
+      reason: 'HELIX se está cerrando',
+    })
+    hideComputerRuntimeOverlay()
     trayManager?.destroy()
     mobileRelayClient?.close()
     await ipcBridge?.close()
@@ -1991,13 +2273,26 @@ ipcMain.on('helix:open-agent-panel', () => {
   showAgentsWindow()
 })
 
+ipcMain.on('helix:toggle-orchestration-graph', () => {
+  toggleOrchestrationWindow()
+})
+
+ipcMain.on('helix:close-orchestration-graph', () => {
+  closeOrchestrationWindow()
+})
+
 ipcMain.on('helix:quit', () => {
   app.quit()
 })
 
 // Handle IPC for opening external URLs safely
 ipcMain.on('helix:open-external', (_event, url: string) => {
-  if (url.startsWith('https://') || url.startsWith('http://')) {
+  if (
+    url.startsWith('https://')
+    || url.startsWith('http://')
+    || url === 'chrome://inspect/#remote-debugging'
+    || url === 'edge://inspect/#remote-debugging'
+  ) {
     shell.openExternal(url)
   }
 })

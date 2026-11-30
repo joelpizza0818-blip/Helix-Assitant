@@ -17,3 +17,17 @@ export function replacesStreamingMessage(
   if (incoming.streaming) return true
   return Boolean(incoming.task_id) && incoming.task_id === last.task_id
 }
+
+export function appendAgentMessageForConversation(
+  messages: AgentMessage[],
+  incoming: AgentMessage,
+  conversationId: string,
+): AgentMessage[] {
+  if (incoming.conversation_id !== conversationId) return messages
+
+  const last = messages[messages.length - 1]
+  if (replacesStreamingMessage(last, incoming)) {
+    return [...messages.slice(0, -1), incoming]
+  }
+  return [...messages, incoming]
+}
