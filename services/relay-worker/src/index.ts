@@ -15,6 +15,8 @@ const DESKTOP_TO_MOBILE_TYPES = new Set([
   'confirmation_resolved',
   'error',
   'skills_response',
+  'models_response',
+  'model_selection_response',
   'subagent_response',
   'browser_frame',
   'VOICE_MESSAGE',
@@ -390,6 +392,8 @@ export function sanitizeMobileMessage(
     | 'USER_TEXT'
     | 'CONFIRMATION_RESPONSE'
     | 'SKILLS_REQUEST'
+    | 'MODELS_REQUEST'
+    | 'MODEL_SELECTION_REQUEST'
     | 'SUBAGENT_QUERY'
     | 'BROWSER_LIVE_CONTROL'
     | 'VOICE_MESSAGE'
@@ -402,6 +406,8 @@ export function sanitizeMobileMessage(
     (message.type !== 'USER_TEXT'
       && message.type !== 'CONFIRMATION_RESPONSE'
       && message.type !== 'SKILLS_REQUEST'
+      && message.type !== 'MODELS_REQUEST'
+      && message.type !== 'MODEL_SELECTION_REQUEST'
       && message.type !== 'SUBAGENT_QUERY'
       && message.type !== 'BROWSER_LIVE_CONTROL'
       && message.type !== 'VOICE_MESSAGE')
@@ -417,6 +423,49 @@ export function sanitizeMobileMessage(
     return {
       type: 'SKILLS_REQUEST',
       payload: {},
+      source_device_id: deviceId,
+      source_device_name: deviceName,
+    }
+  }
+  if (message.type === 'MODELS_REQUEST') {
+    const correlationId = (payload as Record<string, unknown>).correlation_id
+    if (
+      typeof correlationId !== 'string'
+      || !/^[A-Za-z0-9-]{10,64}$/.test(correlationId)
+    ) {
+      return null
+    }
+    return {
+      type: 'MODELS_REQUEST',
+      payload: { correlation_id: correlationId },
+      source_device_id: deviceId,
+      source_device_name: deviceName,
+    }
+  }
+  if (message.type === 'MODEL_SELECTION_REQUEST') {
+    const selection = payload as Record<string, unknown>
+    const correlationId = selection.correlation_id
+    const modelId = selection.model_id
+    const providerId = selection.provider_id
+    if (
+      typeof correlationId !== 'string'
+      || !/^[A-Za-z0-9-]{10,64}$/.test(correlationId)
+      || typeof modelId !== 'string'
+      || modelId.length === 0
+      || modelId.length > 120
+      || /[\u0000-\u001f\u007f]/.test(modelId)
+      || typeof providerId !== 'string'
+      || !['copilot', 'opencode', 'claude_code', 'openai_codex', 'antigravity'].includes(providerId)
+    ) {
+      return null
+    }
+    return {
+      type: 'MODEL_SELECTION_REQUEST',
+      payload: {
+        correlation_id: correlationId,
+        model_id: modelId,
+        provider_id: providerId,
+      },
       source_device_id: deviceId,
       source_device_name: deviceName,
     }
@@ -535,6 +584,87 @@ export function sanitizeDesktopMessage(
     return null
   }
   const payload = message.payload as Record<string, unknown>
+  if (message.type === 'model_selection_response') {
+    const correlationId = payload.correlation_id
+    const error = payload.error
+    const success = payload.success
+    if (
+      typeof correlationId !== 'string'
+      || !/^[A-Za-z0-9-]{10,64}$/.test(correlationId)
+      || (error !== undefined && (typeof error !== 'string' || error.length > 500))
+      || (success !== undefined && typeof success !== 'boolean')
+      || (error === undefined && success !== true)
+      || (error !== undefined && success !== undefined)
+    ) {
+      return null
+    }
+    return {
+      type: message.type,
+      payload: {
+        correlation_id: correlationId,
+        ...(success === true ? { success: true } : {}),
+        ...(typeof error === 'string' ? { error } : {}),
+      },
+      target_device_id: message.target_device_id as string,
+    }
+  }
+  if (message.type === 'models_response') {
+    const correlationId = payload.correlation_id
+    const error = payload.error
+    const models = payload.models
+    if (
+      typeof correlationId !== 'string'
+      || !/^[A-Za-z0-9-]{10,64}$/.test(correlationId)
+      || (error !== undefined && (typeof error !== 'string' || error.length > 500))
+      || (models !== undefined && (!Array.isArray(models) || models.length > 200))
+      || (error === undefined && models === undefined)
+    ) {
+      return null
+    }
+    const safeModels: Array<{
+      id: string
+      provider: string
+      display_name: string
+      capabilities?: { cost_tier: string }
+    }> = []
+    for (const model of models ?? []) {
+      if (!isRecord(model)) return null
+      const { id, provider, display_name: displayName, capabilities } = model
+      const costTier = isRecord(capabilities) ? capabilities.cost_tier : undefined
+      if (
+        typeof id !== 'string'
+        || id.length === 0
+        || id.length > 120
+        || /[\u0000-\u001f\u007f]/.test(id)
+        || typeof provider !== 'string'
+        || !['copilot', 'opencode', 'claude_code', 'openai_codex', 'antigravity'].includes(provider)
+        || typeof displayName !== 'string'
+        || displayName.length === 0
+        || displayName.length > 120
+        || (costTier !== undefined
+          && (typeof costTier !== 'string' || costTier.length > 40))
+      ) {
+        return null
+      }
+      safeModels.push({
+        id,
+        provider,
+        display_name: displayName,
+        ...(typeof costTier === 'string'
+          ? { capabilities: { cost_tier: costTier } }
+          : {}),
+      })
+    }
+    return {
+      type: message.type,
+      payload: {
+        correlation_id: correlationId,
+        ...(typeof error === 'string' ? { error } : {}),
+        ...(models !== undefined ? { models: safeModels } : {}),
+      },
+      target_device_id: message.target_device_id as string,
+    }
+  }
   if (message.type === 'VOICE_MESSAGE') {
     const voiceType = payload.voice_type
     const voicePayload = sanitizeServerVoicePayload(voiceType, payload.voice_payload)

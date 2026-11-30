@@ -174,6 +174,10 @@ jobs:
           body: |
             ### HELIX Mobile ${{ github.ref_name }}
 
+            - Incluye el selector móvil para modelos keyless disponibles en HELIX Desktop.
+            - Por SSH, la selección actualiza la configuración del Desktop emparejado.
+            - Para usar esta función por Relay, actualiza el Desktop y vuelve a desplegar el Worker de tu cuenta con el protocolo compatible.
+
             ${{ secrets.ANDROID_KEYSTORE_B64 != '' && '✅ APK firmado con clave de distribución oficial de HELIX.' || '⚠️ APK firmado con clave debug (sin firma oficial de distribución).' }}
 
             Se adjunta un SHA-256 para cada APK. El APK universal funciona en dispositivos Android de varias arquitecturas; las variantes por ABI son más pequeñas y deben elegirse según el dispositivo.

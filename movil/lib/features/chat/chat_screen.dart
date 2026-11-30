@@ -628,7 +628,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             child: const Text('Cancelar'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(customController.text.trim()),
+            onPressed: () =>
+                Navigator.of(ctx).pop(customController.text.trim()),
             child: const Text('Enviar'),
           ),
         ],
@@ -1705,21 +1706,89 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openModelSelector() async {
+    var keylessModels = <MobileModelInfo>[];
+    final session = _activeLink?.connection.session;
+    if (session != null) {
+      try {
+        const keylessProviders = {
+          'copilot': 'GitHub Copilot',
+          'openai_codex': 'OpenAI Codex',
+          'opencode': 'OpenCode',
+          'claude_code': 'Claude Code',
+          'antigravity': 'Google Antigravity',
+        };
+        final availableModels = await session.requestModels();
+        keylessModels = availableModels
+            .where((model) => keylessProviders.containsKey(model['provider']))
+            .where((model) =>
+                model['id'] is String && (model['id'] as String).isNotEmpty)
+            .map((model) {
+          final provider = model['provider'] as String;
+          final providerName = keylessProviders[provider]!;
+          final id = model['id'] as String;
+          final name = model['display_name'] is String
+              ? model['display_name'] as String
+              : id;
+          final costTier = model['capabilities'] is Map
+              ? (model['capabilities'] as Map)['cost_tier']
+              : null;
+          return MobileModelInfo(
+            id: id,
+            name: name,
+            description: '$providerName · sesión sin API key'
+                '${costTier is String ? ' · $costTier' : ''}',
+            provider: provider,
+            tier: ModelTier.keyless,
+            badge: providerName,
+          );
+        }).toList(growable: false);
+      } on Object catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(userFacingErrorMessage(
+              error,
+              fallback:
+                  'No se pudieron cargar los proveedores sin API key del Desktop.',
+            )),
+          ));
+        }
+      }
+    }
+
+    if (!mounted) return;
     final selected = await showMobileModelSelector(
       context,
       currentModelId: _selectedModel,
+      keylessModels: keylessModels,
+      keylessOnly: session?.relaySkillsRequests == true,
     );
     if (selected != null && mounted) {
+      final activeSession = _activeLink?.connection.session;
+      if (activeSession != null &&
+          (!activeSession.relaySkillsRequests ||
+              selected.tier == ModelTier.keyless)) {
+        try {
+          await activeSession.saveModelSelection(
+            modelId: selected.id,
+            providerId: selected.provider,
+          );
+        } on Object catch (error) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(userFacingErrorMessage(
+                error,
+                fallback: 'No se pudo aplicar el modelo seleccionado.',
+              )),
+            ));
+          }
+          return;
+        }
+      }
+      if (!mounted) return;
       setState(() {
         _selectedModel = selected.id;
         _selectedModelName = selected.name;
       });
-      unawaited(_activeLink?.connection.session?.request('SAVE_SETTINGS', {
-        'settings': {
-          'default_model': selected.id,
-          'preferred_provider': selected.provider,
-        }
-      }));
     }
   }
 

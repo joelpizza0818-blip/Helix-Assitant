@@ -23,18 +23,19 @@
 - Biometría opcional antes de abrir el canal o confirmar una acción de alto riesgo.
 - Cifrado del almacenamiento de borradores y borrado al cerrar sesión.
 
-## Alcance móvil inicial — diseño aprobado, no implementado
+## Alcance móvil inicial — implementación parcial
 
 | Operación | Política inicial |
 |---|---|
 | Enviar texto al agente | Permitido; las herramientas solicitadas por el agente siguen sujetas a la política Desktop |
 | Consultar estado limitado y eventos de conversación | Permitido mediante contrato read-only acotado |
+| Consultar y seleccionar modelos keyless disponibles | Permitido; solo expone id, nombre, proveedor y categoría de costo, y modifica exclusivamente el modelo/proveedor predeterminado después de validar disponibilidad en Desktop |
 | Cancelar tarea iniciada en la sesión móvil | Permitido si se implementa vinculación con esa sesión; cancelar todas las tareas queda denegado |
-| Ajustes, proveedores/modelos, claves, MCP/plugins/capacidades, memoria y datos de administración | Denegado para rol móvil |
+| Administrar ajustes/proveedores, claves, MCP/plugins/capacidades, memoria y datos de administración | Denegado para rol móvil |
 | Ejecutar herramientas directamente o elevar privilegios | Denegado; solicitudes de chat no saltan el policy engine |
 | Conceder/rechazar confirmaciones o resolver capacidades | Denegado desde móvil en el MVP; pedir confirmación en Desktop |
 
-El permiso debe comprobarse en el agente/puente contra credencial, rol y scopes de dispositivo. La interfaz Flutter no es una frontera de seguridad. El protocolo actual todavía no asocia scopes por dispositivo y no cumple esta matriz.
+El catálogo y la selección keyless de Relay usan mensajes específicos y el Worker elimina campos no permitidos. Desktop vuelve a comprobar que el modelo pertenezca a su catálogo disponible antes de aplicar la selección. El permiso general debe comprobarse en el agente/puente contra credencial, rol y scopes de dispositivo. La interfaz Flutter no es una frontera de seguridad. El protocolo actual todavía no asocia scopes por dispositivo y no cumple esta matriz.
 
 ## Relay Quick Tunnel — piloto inseguro para datos sensibles
 

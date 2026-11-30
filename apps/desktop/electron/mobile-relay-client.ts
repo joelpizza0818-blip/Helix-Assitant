@@ -76,6 +76,13 @@ interface RelayClientHandlers {
   approvePairing: (deviceName: string) => Promise<boolean>
   receiveMobileText: (deviceId: string, deviceName: string, text: string) => Promise<boolean>
   getMobileSkillSuggestions: () => Promise<Array<{ name: string; description: string }>>
+  getMobileModels: () => Promise<Array<{
+    id: string
+    provider: string
+    display_name: string
+    capabilities?: { cost_tier?: string }
+  }>>
+  selectMobileModel: (modelId: string, providerId: string) => Promise<void>
   receiveMobileConfirmation: (
     deviceId: string,
     requestId: string,
@@ -527,6 +534,70 @@ export class MobileRelayClient {
         'skills_response',
         { skills },
       )
+      return
+    }
+    if (message.type === 'MODELS_REQUEST') {
+      const deviceId = message.source_device_id
+      const correlationId = isRecord(message.payload)
+        ? message.payload.correlation_id
+        : undefined
+      if (
+        typeof deviceId !== 'string'
+        || !DEVICE_ID_PATTERN.test(deviceId)
+        || !isRecord(message.payload)
+        || typeof correlationId !== 'string'
+        || !/^[A-Za-z0-9-]{10,64}$/.test(correlationId)
+      ) {
+        throw new Error('Relay mobile models request is invalid.')
+      }
+      try {
+        const models = await this.handlers.getMobileModels()
+        this.sendDeviceEvent(deviceId, 'models_response', {
+          correlation_id: correlationId,
+          models,
+        })
+      } catch (error) {
+        console.error('[MobileRelay] Model catalog request failed:', error)
+        this.sendDeviceEvent(deviceId, 'models_response', {
+          correlation_id: correlationId,
+          error: 'No se pudieron cargar los modelos del Desktop. Inténtalo de nuevo.',
+        })
+      }
+      return
+    }
+    if (message.type === 'MODEL_SELECTION_REQUEST') {
+      const deviceId = message.source_device_id
+      const payload = message.payload
+      const correlationId = isRecord(payload) ? payload.correlation_id : undefined
+      const modelId = isRecord(payload) ? payload.model_id : undefined
+      const providerId = isRecord(payload) ? payload.provider_id : undefined
+      if (
+        typeof deviceId !== 'string'
+        || !DEVICE_ID_PATTERN.test(deviceId)
+        || !isRecord(payload)
+        || typeof correlationId !== 'string'
+        || !/^[A-Za-z0-9-]{10,64}$/.test(correlationId)
+        || typeof modelId !== 'string'
+        || modelId.length === 0
+        || modelId.length > 120
+        || typeof providerId !== 'string'
+        || !['copilot', 'opencode', 'claude_code', 'openai_codex', 'antigravity'].includes(providerId)
+      ) {
+        throw new Error('Relay mobile model selection is invalid.')
+      }
+      try {
+        await this.handlers.selectMobileModel(modelId, providerId)
+        this.sendDeviceEvent(deviceId, 'model_selection_response', {
+          correlation_id: correlationId,
+          success: true,
+        })
+      } catch (error) {
+        console.error('[MobileRelay] Model selection failed:', error)
+        this.sendDeviceEvent(deviceId, 'model_selection_response', {
+          correlation_id: correlationId,
+          error: 'No se pudo aplicar el modelo en Desktop. Inténtalo de nuevo.',
+        })
+      }
       return
     }
     if (message.type === 'BROWSER_LIVE_CONTROL') {

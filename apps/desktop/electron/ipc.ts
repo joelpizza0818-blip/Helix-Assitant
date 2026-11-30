@@ -957,6 +957,96 @@ export class IPCBridge {
     }).slice(0, 256)
   }
 
+  async getMobileKeylessModels(): Promise<Array<{
+    id: string
+    provider: string
+    display_name: string
+    capabilities?: { cost_tier?: string }
+  }>> {
+    const [response, providerResponse] = await Promise.all([
+      this._request({ type: 'GET_MODELS', payload: {} }),
+      this._request({ type: 'GET_PROVIDERS', payload: {} }),
+    ])
+    if (!Array.isArray(response)) {
+      throw new Error('HELIX Desktop returned an invalid model list.')
+    }
+    const keylessProviders = new Set([
+      'copilot',
+      'opencode',
+      'claude_code',
+      'openai_codex',
+      'antigravity',
+    ])
+    const models = response.flatMap((model) => {
+      if (!isRecord(model)) return []
+      const { id, provider, display_name: displayName, capabilities } = model
+      if (
+        typeof id !== 'string'
+        || id.length === 0
+        || id.length > 120
+        || typeof provider !== 'string'
+        || !keylessProviders.has(provider)
+      ) {
+        return []
+      }
+      const costTier = isRecord(capabilities) ? capabilities.cost_tier : undefined
+      return [{
+        id,
+        provider,
+        display_name: typeof displayName === 'string'
+          ? displayName.slice(0, 120)
+          : id,
+        ...(typeof costTier === 'string'
+          ? { capabilities: { cost_tier: costTier.slice(0, 40) } }
+          : {}),
+      }]
+    }).slice(0, 200)
+    const copilotAvailable = Array.isArray(providerResponse)
+      && providerResponse.some((provider) =>
+        isRecord(provider)
+        && provider.id === 'copilot'
+        && provider.configured === true
+      )
+    if (
+      copilotAvailable
+      && !models.some((model) => model.provider === 'copilot')
+    ) {
+      models.push({
+        id: 'copilot-auto',
+        provider: 'copilot',
+        display_name: 'Copilot Auto',
+      })
+    }
+    return models
+  }
+
+  async selectMobileKeylessModel(modelId: string, providerId: string): Promise<void> {
+    if (
+      typeof modelId !== 'string'
+      || modelId.length === 0
+      || modelId.length > 120
+      || typeof providerId !== 'string'
+      || !['copilot', 'opencode', 'claude_code', 'openai_codex', 'antigravity'].includes(providerId)
+    ) {
+      throw new TypeError('Mobile keyless model selection is invalid.')
+    }
+    const availableModels = await this.getMobileKeylessModels()
+    if (!availableModels.some((model) =>
+      model.id === modelId && model.provider === providerId
+    )) {
+      throw new Error('The selected keyless model is not available on Desktop.')
+    }
+    await this._request({
+      type: 'SAVE_SETTINGS',
+      payload: {
+        settings: {
+          default_model: modelId,
+          preferred_provider: providerId,
+        },
+      },
+    })
+  }
+
   async queryMobileSubagent(
     action: 'list_profiles' | 'get_status' | 'chat',
     payload: { profile_id?: string; message?: string },

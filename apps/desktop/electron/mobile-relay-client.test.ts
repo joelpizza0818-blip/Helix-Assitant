@@ -60,6 +60,7 @@ test('registers the Desktop, approves pairing, and routes messages to one device
   const port = (server.address() as AddressInfo).port
   let approvedDeviceName = ''
   let receivedMobileMessage: { deviceId: string; text: string } | null = null
+  let selectedMobileModel: { modelId: string; providerId: string } | null = null
   let receivedMobileConfirmation: {
     deviceId: string
     requestId: string
@@ -87,6 +88,14 @@ test('registers the Desktop, approves pairing, and routes messages to one device
     getMobileSkillSuggestions: async () => [
       { name: 'research', description: 'Research a topic.' },
     ],
+    getMobileModels: async () => [{
+      id: 'copilot-auto',
+      provider: 'copilot',
+      display_name: 'Copilot Auto',
+    }],
+    selectMobileModel: async (modelId, providerId) => {
+      selectedMobileModel = { modelId, providerId }
+    },
     receiveMobileConfirmation: async (deviceId, requestId, approved) => {
       receivedMobileConfirmation = { deviceId, requestId, approved }
       return true
@@ -173,6 +182,66 @@ test('registers the Desktop, approves pairing, and routes messages to one device
       target_device_id: 'abcdefghijklmnopqrstuvwxyz123456',
       payload: {
         skills: [{ name: 'research', description: 'Research a topic.' }],
+      },
+    })
+    let modelsResponse: Record<string, unknown> | null = null
+    const modelsResponseListener = (raw: RawData) => {
+      const routed = JSON.parse(raw.toString()) as Record<string, unknown>
+      if (routed.type === 'models_response') modelsResponse = routed
+    }
+    socket.on('message', modelsResponseListener)
+    socket.send(JSON.stringify({
+      type: 'MODELS_REQUEST',
+      source_device_id: 'abcdefghijklmnopqrstuvwxyz123456',
+      source_device_name: 'Test phone',
+      payload: { correlation_id: 'mobile-model-request-1' },
+    }))
+    for (let attempt = 0; attempt < 20 && !modelsResponse; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    socket.off('message', modelsResponseListener)
+    assert.deepEqual(modelsResponse, {
+      type: 'models_response',
+      target_device_id: 'abcdefghijklmnopqrstuvwxyz123456',
+      payload: {
+        correlation_id: 'mobile-model-request-1',
+        models: [{
+          id: 'copilot-auto',
+          provider: 'copilot',
+          display_name: 'Copilot Auto',
+        }],
+      },
+    })
+    let selectionResponse: Record<string, unknown> | null = null
+    const selectionResponseListener = (raw: RawData) => {
+      const routed = JSON.parse(raw.toString()) as Record<string, unknown>
+      if (routed.type === 'model_selection_response') selectionResponse = routed
+    }
+    socket.on('message', selectionResponseListener)
+    socket.send(JSON.stringify({
+      type: 'MODEL_SELECTION_REQUEST',
+      source_device_id: 'abcdefghijklmnopqrstuvwxyz123456',
+      source_device_name: 'Test phone',
+      payload: {
+        correlation_id: 'mobile-selection-request-1',
+        model_id: 'copilot-auto',
+        provider_id: 'copilot',
+      },
+    }))
+    for (let attempt = 0; attempt < 20 && !selectionResponse; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    socket.off('message', selectionResponseListener)
+    assert.deepEqual(selectedMobileModel, {
+      modelId: 'copilot-auto',
+      providerId: 'copilot',
+    })
+    assert.deepEqual(selectionResponse, {
+      type: 'model_selection_response',
+      target_device_id: 'abcdefghijklmnopqrstuvwxyz123456',
+      payload: {
+        correlation_id: 'mobile-selection-request-1',
+        success: true,
       },
     })
     const requestId = '7d1c9a50-cc15-4f4a-9ddb-0afc61fd9b83'
@@ -376,6 +445,8 @@ test('supports asynchronous credential encryption and decryption', async () => {
     approvePairing: async () => true,
     receiveMobileText: async () => true,
     getMobileSkillSuggestions: async () => [],
+    getMobileModels: async () => [],
+    selectMobileModel: async () => {},
     receiveMobileConfirmation: async () => true,
     queryMobileSubagent: async () => ({}),
     receiveMobileVoice: () => true,
@@ -429,6 +500,8 @@ test('sendAgentEvent ignores malformed agent events without a type', () => {
     approvePairing: async () => true,
     receiveMobileText: async () => true,
     getMobileSkillSuggestions: async () => [],
+    getMobileModels: async () => [],
+    selectMobileModel: async () => {},
     receiveMobileConfirmation: async () => true,
     queryMobileSubagent: async () => ({}),
     receiveMobileVoice: () => true,

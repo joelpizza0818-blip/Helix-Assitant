@@ -15,7 +15,6 @@ import { renderHeader, BannerStatusOptions } from './banner';
 import { FixedBottomInput, FixedInputAttachment } from './fixed-input';
 import { openInteractivePalette, PaletteItem } from './command-palette';
 import { extractDiffFromToolPayload, formatCodeDiff, summarizeLongPrompt } from './diff-renderer';
-import { openAsciiCallPanel } from './call-panel';
 import {
   ORANGE,
   ORANGE_BOLD,
@@ -44,7 +43,6 @@ import { handleCapabilities, handleProviders, handleSettings } from '../commands
 import { renderJpegAsAscii } from './browser-ascii';
 import { handleModelCommand } from '../commands/model';
 import { handleMemoryCommand } from '../commands/memory';
-import type { CollaborationAgent } from './ascii-nucleus';
 
 export interface ReplOptions {
   wsUrl: string;
@@ -675,14 +673,6 @@ export class HelixRepl {
           );
           break;
 
-        case '/call':
-          await this._openCallPanel();
-          break;
-
-        case '/call-orquest':
-          await this._openOrchestrationCallPanel();
-          break;
-
         case '/goal':
           await this._startGoalMode(args);
           return;
@@ -1164,8 +1154,6 @@ export class HelixRepl {
       { id: '/shell ', section: 'Agent tools', label: '/shell <tarea>', description: 'Terminal con permisos y sandbox', insertOnly: true },
       { id: '/files ', section: 'Agent tools', label: '/files <tarea>', description: 'Operaciones de archivos protegidas', insertOnly: true },
       { id: '/web ', section: 'Agent tools', label: '/web <consulta>', description: 'Búsqueda e investigación web', insertOnly: true },
-      { id: '/call', section: 'Media & Files', label: '/call', description: 'Panel ASCII Live Audio' },
-      { id: '/call-orquest', section: 'Media & Files', label: '/call-orquest', description: 'Panel ASCII Orquestación' },
       { id: '/image ', section: 'Media & Files', label: '/image <ruta>', description: 'Adjuntar imagen', insertOnly: true },
       { id: '/attach ', section: 'Media & Files', label: '/attach <ruta>', description: 'Adjuntar archivo', insertOnly: true },
       { id: '/clear-attachments', section: 'Media & Files', label: '/clear-attachments', description: 'Limpiar adjuntos' },
@@ -1452,147 +1440,6 @@ export class HelixRepl {
       this.isProcessingPrompt = false;
       this.activeTasksCount = Math.max(0, this.activeTasksCount - 1);
       this._writeOut(RED('✖ No se pudo iniciar *goal (WebSocket desconectado).\n'));
-    }
-  }
-
-  private async _openCallPanel(): Promise<void> {
-    const sid = `cli_call_${Date.now()}`;
-    this.activeVoiceSessionId = sid;
-    const started = this.client.send('VOICE_SESSION_START', {
-      session_id: sid,
-      mode: 'live',
-      server_audio: true,
-      language: 'es',
-      tts_enabled: true,
-      silence_ms: 700,
-    });
-    if (!started) {
-      this.activeVoiceSessionId = null;
-      this._writeOut(RED('✖ No se pudo iniciar la llamada: WebSocket desconectado.\n'));
-      return;
-    }
-    this._pauseInput();
-    this.asciiCallPanelOpen = true;
-    try {
-      const opened = await openAsciiCallPanel({
-        client: this.client,
-        sessionId: sid,
-        onClose: () => {
-          this.asciiCallPanelOpen = false;
-          this.activeVoiceSessionId = null;
-        },
-      });
-      if (!opened) {
-        this._writeOut(RED('✖ La llamada requiere una terminal interactiva.\n'));
-      }
-    } finally {
-      this.asciiCallPanelOpen = false;
-      this._resumeInput();
-    }
-  }
-
-  private async _openOrchestrationCallPanel(): Promise<void> {
-    let profiles: Array<Record<string, unknown>>;
-    try {
-      profiles = await this.client.getSubagentProfiles();
-    } catch (error) {
-      this._writeOut(RED(`✖ No se pudieron cargar los perfiles: ${getUserFacingError(error, 'Comprueba la conexión e inténtalo de nuevo.')}\n`));
-      return;
-    }
-    profiles = profiles.filter((profile) => String(profile.profile_id || profile.name || '').trim());
-    if (profiles.length === 0) {
-      this._writeOut(YELLOW('No hay perfiles de agentes disponibles para /call-orquest.\n'));
-      return;
-    }
-
-    const selectedIds = new Set<string>();
-    this._pauseInput();
-    try {
-      while (true) {
-        const items: PaletteItem[] = [
-          {
-            id: '__start__',
-            section: 'Iniciar',
-            label: `▶ Iniciar llamada de orquestación (${selectedIds.size}/5 seleccionados)`,
-            rightText: 'enter',
-          },
-          ...profiles.map((p) => {
-            const pid = String(p.profile_id || p.name || '');
-            const name = String(p.name || pid);
-            const role = String(p.role || 'subagent');
-            return {
-              id: pid,
-              section: 'Agentes disponibles',
-              label: `${selectedIds.has(pid) ? '[✔]' : '[ ]'} ${name}`,
-              rightText: role,
-            };
-          }),
-        ];
-        const chosen = await openInteractivePalette({
-          title: 'Selecciona agentes para /call-orquest',
-          items,
-          footerHint: 'enter alternar agente / iniciar  esc cancelar',
-        });
-        if (!chosen) return;
-        if (chosen.id === '__start__') break;
-        if (selectedIds.has(chosen.id)) selectedIds.delete(chosen.id);
-        else if (selectedIds.size < 5) selectedIds.add(chosen.id);
-      }
-
-      const selectedProfiles = selectedIds.size > 0
-        ? profiles.filter((profile) => selectedIds.has(String(profile.profile_id || profile.name || '')))
-        : profiles.slice(0, 2);
-      const participants = selectedProfiles.map((profile) =>
-        String(profile.profile_id || profile.name || ''),
-      ).filter(Boolean);
-      const agents: CollaborationAgent[] = selectedProfiles.map((profile) => {
-        const id = String(profile.profile_id || profile.name || '');
-        return { id, name: String(profile.name || id) };
-      });
-
-      const sid = `cli_orq_${Date.now()}`;
-      this.activeVoiceSessionId = sid;
-      const started = this.client.send('VOICE_SESSION_START', {
-        session_id: sid,
-        mode: 'live',
-        server_audio: true,
-        language: 'es',
-        tts_enabled: true,
-        silence_ms: 700,
-      });
-      if (!started) {
-        this.activeVoiceSessionId = null;
-        this._writeOut(RED('✖ No se pudo iniciar la llamada: WebSocket desconectado.\n'));
-        return;
-      }
-      const collaborationStarted = this.client.send('VOICE_COLLABORATION_START', {
-        session_id: sid,
-        profile_ids: participants,
-      });
-      if (!collaborationStarted) {
-        this.client.send('VOICE_SESSION_STOP', { session_id: sid });
-        this.activeVoiceSessionId = null;
-        this._writeOut(RED('✖ No se pudo iniciar la colaboración: WebSocket desconectado.\n'));
-        return;
-      }
-
-      this.asciiCallPanelOpen = true;
-      const opened = await openAsciiCallPanel({
-        client: this.client,
-        sessionId: sid,
-        mode: 'orchestration',
-        agents,
-        onClose: () => {
-          this.asciiCallPanelOpen = false;
-          this.activeVoiceSessionId = null;
-        },
-      });
-      if (!opened) {
-        this._writeOut(RED('✖ La llamada requiere una terminal interactiva.\n'));
-      }
-    } finally {
-      this.asciiCallPanelOpen = false;
-      this._resumeInput();
     }
   }
 

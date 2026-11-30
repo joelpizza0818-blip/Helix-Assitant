@@ -44,6 +44,10 @@ test('Autocompleter suggests slash commands', () => {
   assert.ok(completions.includes('/models'));
   assert.ok(completions.includes('/status'));
   assert.ok(completions.includes('/clear'));
+  assert.ok(!completions.includes('/call'));
+  assert.ok(!completions.includes('/call-orquest'));
+  assert.ok(!SLASH_COMMANDS.some(({ command }) =>
+    command === '/call' || command === '/call-orquest'));
 });
 
 test('Subagent panel renders ASCII rows with current status and action', () => {

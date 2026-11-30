@@ -22,11 +22,6 @@ Tool-oriented shortcuts are available as `/computer`, `/screen`, `/shell`,
 so existing permission, confirmation, and sandbox policies still apply.
 `/settings` also provides keyboard-operated toggles for boolean agent settings.
 
-`/call` opens a full-screen animated ASCII nucleus for Live Voice. `/call-orquest`
-opens one nucleus per participant, using the same nucleus and color assignment
-as the desktop collaboration view. Press `m` to mute, or `Esc`/`q` to end the
-call; the terminal screen and input mode are restored on exit.
-
 ## Subagents
 
 - `/subagents` displays the ASCII profile/status panel.

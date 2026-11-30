@@ -17,6 +17,69 @@ void main() {
     await session.close();
   });
 
+  test('loads available models over a direct desktop session', () async {
+    final transport = _SkillsTransport();
+    final session = HelixSession(transport);
+
+    final models = await session.requestModels();
+
+    expect(transport.sent.single.type, 'GET_MODELS');
+    expect(models.single['provider'], 'copilot');
+    await session.close();
+  });
+
+  test('correlates available model requests over the relay', () async {
+    final transport = _SkillsTransport();
+    final session = HelixSession(transport, relaySkillsRequests: true);
+
+    final pending = session.requestModels();
+    final request = transport.sent.single;
+    expect(request.type, 'MODELS_REQUEST');
+    expect(request.requestId, isNull);
+
+    transport.respond(HelixMessage(
+      type: 'models_response',
+      payload: {
+        'correlation_id': request.payload['correlation_id'],
+        'models': [
+          {
+            'id': 'copilot-auto',
+            'provider': 'copilot',
+            'display_name': 'Copilot Auto',
+          },
+        ],
+      },
+    ));
+
+    expect((await pending).single['id'], 'copilot-auto');
+    await session.close();
+  });
+
+  test('applies keyless model selection through the relay', () async {
+    final transport = _SkillsTransport();
+    final session = HelixSession(transport, relaySkillsRequests: true);
+
+    final pending = session.saveModelSelection(
+      modelId: 'copilot-auto',
+      providerId: 'copilot',
+    );
+    final request = transport.sent.single;
+    expect(request.type, 'MODEL_SELECTION_REQUEST');
+    expect(request.payload['model_id'], 'copilot-auto');
+    expect(request.payload['provider_id'], 'copilot');
+
+    transport.respond(HelixMessage(
+      type: 'model_selection_response',
+      payload: {
+        'correlation_id': request.payload['correlation_id'],
+        'success': true,
+      },
+    ));
+
+    await pending;
+    await session.close();
+  });
+
   test('requests the relay skill catalog without forwarding arbitrary payload',
       () async {
     final transport = _SkillsTransport();
@@ -163,6 +226,26 @@ class _SkillsTransport implements HelixTransport {
             {'name': 'research', 'description': 'Research a topic.'},
           ],
         },
+      ));
+    } else if (message.type == 'GET_MODELS') {
+      _messages.add(HelixMessage(
+        type: message.type,
+        requestId: message.requestId,
+        payload: {
+          'items': [
+            {
+              'id': 'copilot-auto',
+              'provider': 'copilot',
+              'display_name': 'Copilot Auto',
+            },
+          ],
+        },
+      ));
+    } else if (message.type == 'SAVE_SETTINGS') {
+      _messages.add(HelixMessage(
+        type: message.type,
+        requestId: message.requestId,
+        payload: {'saved': true},
       ));
     } else if (message.type == 'GET_SUBAGENT_PROFILES') {
       _messages.add(HelixMessage(

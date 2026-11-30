@@ -39,8 +39,6 @@ export const SLASH_COMMANDS: CommandDefinition[] = [
   { command: '/session', description: 'Cambiar de sesion o abrir una nueva' },
   { command: '/new', description: 'Iniciar una nueva conversacion limpia' },
   { command: '/sidebar', description: 'Mostrar u ocultar barra lateral de tokens/modelo' },
-  { command: '/call', description: 'Abrir panel ASCII de llamada Live Audio' },
-  { command: '/call-orquest', description: 'Elegir agentes y abrir panel ASCII de orquestacion' },
   { command: '/goal', description: 'Modo autonomo *goal (k pausa/reanuda, Esc detiene)', usage: '/goal <objetivo>' },
   { command: '/compact', description: 'Compactar el historial de la conversacion (*compacting)' },
   { command: '/export', description: 'Exportar conversacion actual a Markdown', usage: '/export [ruta]' },

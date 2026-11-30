@@ -143,6 +143,102 @@ describe('HELIX Cloudflare relay', () => {
     })
   })
 
+  it('routes model catalog requests and only exposes keyless model metadata', () => {
+    const deviceId = 'abcdefghijklmnopqrstuvwxyz123456'
+    expect(sanitizeMobileMessage({
+      type: 'MODELS_REQUEST',
+      payload: { correlation_id: 'mobile-model-request-1', ignored: true },
+    }, deviceId)).toEqual({
+      type: 'MODELS_REQUEST',
+      payload: { correlation_id: 'mobile-model-request-1' },
+      source_device_id: deviceId,
+      source_device_name: 'HELIX Mobile',
+    })
+    expect(sanitizeMobileMessage({
+      type: 'MODELS_REQUEST',
+      payload: { correlation_id: 'invalid' },
+    }, deviceId)).toBeNull()
+    expect(sanitizeDesktopMessage({
+      type: 'models_response',
+      target_device_id: deviceId,
+      payload: {
+        correlation_id: 'mobile-model-request-1',
+        models: [{
+          id: 'copilot-auto',
+          provider: 'copilot',
+          display_name: 'Copilot Auto',
+          capabilities: { cost_tier: 'low' },
+          private_metadata: 'discarded',
+        }],
+      },
+    })?.payload).toEqual({
+      correlation_id: 'mobile-model-request-1',
+      models: [{
+        id: 'copilot-auto',
+        provider: 'copilot',
+        display_name: 'Copilot Auto',
+        capabilities: { cost_tier: 'low' },
+      }],
+    })
+    expect(sanitizeDesktopMessage({
+      type: 'models_response',
+      target_device_id: deviceId,
+      payload: {
+        correlation_id: 'mobile-model-request-1',
+        models: [{
+          id: 'gpt-4o',
+          provider: 'openai',
+          display_name: 'GPT-4o',
+        }],
+      },
+    })).toBeNull()
+  })
+
+  it('limits model selection requests to keyless providers and correlated responses', () => {
+    const deviceId = 'abcdefghijklmnopqrstuvwxyz123456'
+    expect(sanitizeMobileMessage({
+      type: 'MODEL_SELECTION_REQUEST',
+      payload: {
+        correlation_id: 'mobile-selection-request-1',
+        model_id: 'copilot-auto',
+        provider_id: 'copilot',
+      },
+    }, deviceId)?.payload).toEqual({
+      correlation_id: 'mobile-selection-request-1',
+      model_id: 'copilot-auto',
+      provider_id: 'copilot',
+    })
+    expect(sanitizeMobileMessage({
+      type: 'MODEL_SELECTION_REQUEST',
+      payload: {
+        correlation_id: 'mobile-selection-request-1',
+        model_id: 'gpt-4o',
+        provider_id: 'openai',
+      },
+    }, deviceId)).toBeNull()
+    expect(sanitizeDesktopMessage({
+      type: 'model_selection_response',
+      target_device_id: deviceId,
+      payload: {
+        correlation_id: 'mobile-selection-request-1',
+        success: true,
+        ignored: 'discarded',
+      },
+    })?.payload).toEqual({
+      correlation_id: 'mobile-selection-request-1',
+      success: true,
+    })
+    expect(sanitizeDesktopMessage({
+      type: 'model_selection_response',
+      target_device_id: deviceId,
+      payload: {
+        correlation_id: 'mobile-selection-request-1',
+        success: true,
+        error: 'ambiguous',
+      },
+    })).toBeNull()
+  })
+
   it('rejects mobile control messages, request ids and oversized text', () => {
     const deviceId = 'abcdefghijklmnopqrstuvwxyz123456'
     expect(sanitizeMobileMessage({

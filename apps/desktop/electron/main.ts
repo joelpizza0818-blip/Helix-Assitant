@@ -1435,6 +1435,14 @@ function setupIPC(): void {
       if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
       return ipcBridge.getMobileSkillSuggestions()
     },
+    getMobileModels: async () => {
+      if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
+      return ipcBridge.getMobileKeylessModels()
+    },
+    selectMobileModel: async (modelId, providerId) => {
+      if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
+      await ipcBridge.selectMobileKeylessModel(modelId, providerId)
+    },
     receiveMobileConfirmation: async (deviceId, requestId, approved) => {
       if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
       return ipcBridge.sendMobileConfirmation(deviceId, requestId, approved)
