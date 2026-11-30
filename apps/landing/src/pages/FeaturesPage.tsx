@@ -103,6 +103,7 @@ const CURRENT_RELEASE_NOTES: Release[] = [
       'Relay use requires an updated paired Desktop and a redeployed compatible Worker.',
       'Signed Android APK variants are published with SHA-256 checksums.',
     ],
+    platform: 'android',
     releaseUrl: 'https://github.com/joelpizza0818-blip/Helix-Assitant/releases/tag/mobile-v0.9.2',
   },
 ];
