@@ -56,4 +56,35 @@ void main() {
       await server.close(force: true);
     }
   });
+
+  test('diagnostics preserve pairing close code without exposing its reason',
+      () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    const secret = 'abcdefghijklmnopqrstuvwxyz1234567890ABCD';
+    final serving = server.listen((request) async {
+      final socket = await WebSocketTransformer.upgrade(request);
+      await socket.close(4403, 'Rejected $secret');
+    });
+    final diagnostics = <String>[];
+    final client = WorkerRelayPairingClient(
+      uri: Uri(
+        scheme: 'ws',
+        host: InternetAddress.loopbackIPv4.address,
+        port: server.port,
+      ),
+      invitationToken: 'invitation-token-value-with-at-least-forty-characters',
+      onDiagnostic: diagnostics.add,
+    );
+
+    try {
+      await expectLater(client.pair(), throwsA(isA<StateError>()));
+
+      expect(diagnostics.join('\n'), contains('code=4403'));
+      expect(diagnostics.join('\n'), contains('reason=Rejected [redacted]'));
+      expect(diagnostics.join('\n'), isNot(contains(secret)));
+    } finally {
+      await serving.cancel();
+      await server.close(force: true);
+    }
+  });
 }

@@ -270,6 +270,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         draft.config,
         draft.token,
         savedDeviceId: draft.deviceId,
+        onProgress: (stage) {
+          link.connectionStage = stage;
+          if (mounted && _selectedSessionId == link.sessionId) {
+            setState(() {});
+          }
+        },
       );
       if (!mounted) {
         await link.dispose();
@@ -374,16 +380,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void _handleTransportState(TransportState state, _MobileLink link) {
     if (!mounted) return;
     if (state == TransportState.connected) {
+      link.connectionStage = MobileConnectionStage.connected;
       link.connected = true;
       link.connecting = false;
       link.connectionError = null;
       unawaited(_resumeBrowserLive(link));
     } else if (state == TransportState.reconnecting ||
         state == TransportState.connecting) {
+      link.connectionStage = state == TransportState.reconnecting
+          ? MobileConnectionStage.reconnecting
+          : MobileConnectionStage.connecting;
       link.connected = false;
       link.connecting = true;
       link.connectionError = 'Reconectando a ${link.name}…';
     } else {
+      link.connectionStage = MobileConnectionStage.failed;
       link.connected = false;
       link.connecting = false;
       link.activeProgress = null;
@@ -398,6 +409,165 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
     }
     setState(() {});
+  }
+
+  Widget _buildConnectionStepper(_MobileLink link) {
+    final steps = <String>['Preparar'];
+    if (link.config.requiresDeviceApproval) {
+      steps.add('Aprobar');
+    }
+    if (link.config.mode == MobileTransportMode.sshTunnel) {
+      steps.add('Túnel SSH');
+    }
+    steps.add('Conectar');
+
+    final stage = link.connectionStage;
+    final activeStep = switch (stage) {
+      MobileConnectionStage.preparing => 0,
+      MobileConnectionStage.waitingForApproval => steps.indexOf('Aprobar'),
+      MobileConnectionStage.openingTunnel => steps.indexOf('Túnel SSH'),
+      _ => steps.length - 1,
+    };
+    final completed = stage == MobileConnectionStage.connected;
+    final status = switch (stage) {
+      MobileConnectionStage.preparing => 'Preparando conexión segura…',
+      MobileConnectionStage.waitingForApproval =>
+        'Aprueba la solicitud en HELIX Desktop.',
+      MobileConnectionStage.openingTunnel => 'Abriendo el túnel SSH…',
+      MobileConnectionStage.connecting => 'Estableciendo el WebSocket…',
+      MobileConnectionStage.reconnecting => 'Intentando reconectar…',
+      MobileConnectionStage.connected => 'Canal WebSocket establecido.',
+      MobileConnectionStage.failed => 'No se pudo completar la conexión.',
+    };
+    const activeColor = Color(0xFFEE6018);
+    const completeColor = Color(0xFF77D89A);
+    const idleColor = Color(0xFF515156);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: const Color(0xFF202023),
+          border: Border.all(color: const Color(0xFF3A3A3E)),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              status,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: List.generate(steps.length * 2 - 1, (index) {
+                if (index.isOdd) {
+                  final previousStep = index ~/ 2;
+                  return Expanded(
+                    child: Container(
+                      height: 2,
+                      color: previousStep < activeStep || completed
+                          ? completeColor
+                          : idleColor,
+                    ),
+                  );
+                }
+
+                final stepIndex = index ~/ 2;
+                final isComplete = stepIndex < activeStep ||
+                    (completed && stepIndex == activeStep);
+                final isActive = stepIndex == activeStep && !completed;
+                final color = isComplete
+                    ? completeColor
+                    : isActive
+                        ? activeColor
+                        : idleColor;
+                return Semantics(
+                  label: 'Paso ${stepIndex + 1} de ${steps.length}: '
+                      '${steps[stepIndex]}',
+                  child: Container(
+                    width: 26,
+                    height: 26,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: isComplete ? color : Colors.transparent,
+                      border: Border.all(color: color, width: 2),
+                    ),
+                    child: isComplete
+                        ? const Icon(Icons.check_rounded,
+                            color: Color(0xFF171719), size: 16)
+                        : Text(
+                            '${stepIndex + 1}',
+                            style: TextStyle(
+                              color: isActive ? color : const Color(0xFF929297),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                  ),
+                );
+              }),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: steps.asMap().entries.map((entry) {
+                final isComplete = entry.key < activeStep ||
+                    (completed && entry.key == activeStep);
+                final isActive = entry.key == activeStep && !completed;
+                return Expanded(
+                  child: Text(
+                    entry.value,
+                    textAlign: entry.key == 0
+                        ? TextAlign.left
+                        : entry.key == steps.length - 1
+                            ? TextAlign.right
+                            : TextAlign.center,
+                    style: TextStyle(
+                      color: isComplete
+                          ? completeColor
+                          : isActive
+                              ? activeColor
+                              : const Color(0xFF929297),
+                      fontSize: 10,
+                      fontWeight:
+                          isActive ? FontWeight.w600 : FontWeight.normal,
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _copyConnectionDiagnostics() async {
+    final link = _activeLink;
+    if (link == null) return;
+    final state = link.connected
+        ? 'connected'
+        : link.connecting
+            ? 'connecting'
+            : 'disconnected';
+    await Clipboard.setData(ClipboardData(
+      text: [
+        'HELIX mobile diagnostic report',
+        'uiState=$state',
+        link.connection.diagnosticReport,
+      ].join('\n'),
+    ));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('Diagnóstico copiado. No incluye tokens ni el QR.'),
+      duration: Duration(seconds: 2),
+    ));
   }
 
   void _handleAgentEvent(HelixMessage event, _MobileLink link) {
@@ -2048,6 +2218,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 ),
               ),
             ),
+          if (_connecting && _activeLink != null)
+            _buildConnectionStepper(_activeLink!),
           if (_connected && _activeSkillMention != null)
             _buildSkillSuggestions(),
           if (_connectionError != null)
@@ -2061,16 +2233,29 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   border: Border.all(color: const Color(0x66FF453A)),
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child: Row(children: [
-                  const Icon(Icons.error_outline_rounded,
-                      color: Color(0xFFFF6B6B), size: 16),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(_connectionError!,
-                        style: const TextStyle(
-                            color: Color(0xFFFF6B6B), fontSize: 12)),
-                  ),
-                ]),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      const Icon(Icons.error_outline_rounded,
+                          color: Color(0xFFFF6B6B), size: 16),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(_connectionError!,
+                            style: const TextStyle(
+                                color: Color(0xFFFF6B6B), fontSize: 12)),
+                      ),
+                    ]),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: _copyConnectionDiagnostics,
+                        icon: const Icon(Icons.copy_rounded, size: 14),
+                        label: const Text('Copiar diagnóstico'),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           Container(
@@ -2280,6 +2465,7 @@ class _MobileLink {
   StreamSubscription<TransportState>? transportStates;
   bool connected = false;
   bool connecting = false;
+  MobileConnectionStage connectionStage = MobileConnectionStage.preparing;
   String? connectionError;
   String? activeProgress;
   String? activeTaskId;

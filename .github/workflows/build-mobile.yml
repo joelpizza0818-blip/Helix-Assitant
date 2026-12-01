@@ -174,10 +174,13 @@ jobs:
           body: |
             ### HELIX Mobile ${{ github.ref_name }}
 
-            - Evita el ciclo de reconexión en relays que cierran conexiones al recibir heartbeats: el móvil no envía PING de aplicación ni frames Ping propios.
-            - El móvil mantiene la conexión WSS y reconecta automáticamente si el socket realmente se cierra.
+            - Stepper visible para seguir preparación, aprobación o túnel SSH y conexión al WebSocket.
+            - “Copiar diagnóstico” registra etapas de pairing/transporte, errores y códigos/motivos de cierre saneados; excluye tokens, QR y URL completa.
+            - Conserva el transporte de 0.9.5 sin heartbeats generados por el cliente.
             - Incluye el selector móvil para modelos keyless disponibles en HELIX Desktop.
             - Por SSH, la selección actualiza la configuración del Desktop emparejado.
+
+            Este release mejora la observabilidad; no afirma resolver todos los ciclos de reconexión. La conexión aún debe verificarse en un dispositivo físico con su informe de diagnóstico.
 
             ${{ secrets.ANDROID_KEYSTORE_B64 != '' && '✅ APK firmado con clave de distribución oficial de HELIX.' || '⚠️ APK firmado con clave debug (sin firma oficial de distribución).' }}
 

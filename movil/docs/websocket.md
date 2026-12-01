@@ -26,3 +26,4 @@ Flutter ── WSS ──> Relay autenticado ── canal seguro ──> Desktop
 - No reconectar acciones mutantes automáticamente.
 - Separar timeout de conexión, timeout de request y timeout de tarea.
 - Cerrar el stream al cerrar sesión, cambiar de destino o revocar pairing.
+- La pantalla móvil ofrece un informe copiable de fases, errores y cierres del WebSocket, incluidos su código y motivo saneado; nunca debe incluir credenciales, QR ni la URL completa.
