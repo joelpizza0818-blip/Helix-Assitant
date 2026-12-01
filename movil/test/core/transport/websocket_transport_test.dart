@@ -6,7 +6,7 @@ import 'package:helix_mobile/core/transport/helix_transport.dart';
 import 'package:helix_mobile/core/transport/websocket_transport.dart';
 
 void main() {
-  test('keeps legacy relays alive without application-level heartbeat messages',
+  test('keeps legacy relays alive without client-generated heartbeat frames',
       () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final serverSocket = Completer<WebSocket>();
@@ -27,7 +27,6 @@ void main() {
         port: server.port,
       ),
       token: 'test-token-with-more-than-forty-characters-123456',
-      pingInterval: const Duration(milliseconds: 20),
     );
     final messages = <String>[];
     final messageSubscription =
@@ -36,7 +35,7 @@ void main() {
     try {
       await transport.connect();
       final socket = await serverSocket.future;
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await Future<void>.delayed(const Duration(seconds: 21));
       expect(messages, ['agent_message']);
       expect(applicationMessages, isEmpty);
       expect(socket.readyState, WebSocket.open);

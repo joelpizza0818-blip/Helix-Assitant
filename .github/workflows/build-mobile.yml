@@ -174,8 +174,8 @@ jobs:
           body: |
             ### HELIX Mobile ${{ github.ref_name }}
 
-            - Mantiene el relay activo con frames Ping/Pong del protocolo WebSocket, compatibles con Workers existentes; no requiere actualizar el Worker para el heartbeat.
-            - Corrige el ciclo de reconexión móvil causado por enviar `PING` como mensaje JSON al relay.
+            - Evita el ciclo de reconexión en relays que cierran conexiones al recibir heartbeats: el móvil no envía PING de aplicación ni frames Ping propios.
+            - El móvil mantiene la conexión WSS y reconecta automáticamente si el socket realmente se cierra.
             - Incluye el selector móvil para modelos keyless disponibles en HELIX Desktop.
             - Por SSH, la selección actualiza la configuración del Desktop emparejado.
 

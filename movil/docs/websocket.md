@@ -20,7 +20,7 @@ Flutter ── WSS ──> Relay autenticado ── canal seguro ──> Desktop
 ## Reglas de implementación
 
 - Usar `wss` en relay; `ws` solo para el extremo local del túnel.
-- El cliente nativo envía keepalives como frames de control `Ping` del protocolo WebSocket cada 20 segundos; no envía mensajes JSON `PING`, que los Workers antiguos rechazan.
+- El cliente no envía heartbeats de aplicación ni frames Ping propios; mantiene el socket WSS abierto y reconecta si el transporte detecta un cierre.
 - Aplicar timeout de handshake y límite de tamaño del frame.
 - Validar JSON como objeto antes de decodificar el envelope.
 - No reconectar acciones mutantes automáticamente.

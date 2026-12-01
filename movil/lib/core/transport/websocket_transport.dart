@@ -12,7 +12,6 @@ class WebSocketHelixTransport implements HelixTransport {
   WebSocketHelixTransport({
     required this.uri,
     required this.token,
-    this.pingInterval = const Duration(seconds: 20),
     int maxReconnectAttempts = _defaultMaxReconnectAttempts,
   })  : _maxReconnectAttempts = maxReconnectAttempts,
         assert(maxReconnectAttempts > 0) {
@@ -27,7 +26,6 @@ class WebSocketHelixTransport implements HelixTransport {
 
   final Uri uri;
   final String token;
-  final Duration pingInterval;
   final int _maxReconnectAttempts;
   final _messages = StreamController<HelixMessage>.broadcast();
   final _states = StreamController<TransportState>.broadcast();
@@ -56,11 +54,7 @@ class WebSocketHelixTransport implements HelixTransport {
 
   Future<void> _open() async {
     if (_closed) return;
-    final channel = connectAuthenticatedWebSocket(
-      uri,
-      token,
-      pingInterval: pingInterval,
-    );
+    final channel = connectAuthenticatedWebSocket(uri, token);
     _channel = channel;
     try {
       await channel.ready.timeout(
