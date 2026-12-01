@@ -91,6 +91,22 @@ function cleanMarkdownChanges(body: string): string[] {
 
 const CURRENT_RELEASE_NOTES: Release[] = [
   {
+    version: '0.10.0',
+    tag: 'PUBLISHED RELEASE',
+    date: 'November 2026',
+    title: 'HELIX Mobile v0.10.0 · Android',
+    summary: 'El cliente móvil muestra el avance de conexión e incorpora un informe de diagnóstico copiable para investigar fallos de pairing y WebSocket.',
+    editions: ['Mobile'],
+    changes: [
+      'Stepper visible para preparación, aprobación o túnel SSH, conexión y reconexión.',
+      'Informe copiable con fases, errores y códigos/motivos de cierre saneados; excluye tokens, QR y la URL completa.',
+      'Mejora la observabilidad, pero no afirma resolver todos los ciclos de reconexión; falta validar en un teléfono físico.',
+      'APK universal y variantes Android firmadas, con checksums SHA-256 en GitHub Releases.',
+    ],
+    platform: 'android',
+    releaseUrl: 'https://github.com/joelpizza0818-blip/Helix-Assitant/releases/tag/mobile-v0.10.0',
+  },
+  {
     version: '0.9.2',
     tag: 'PUBLISHED RELEASE',
     date: 'November 2026',
@@ -179,7 +195,15 @@ export function FeaturesPage() {
     fetchPublicReleaseHistory(controller.signal)
       .then((installers) => {
         if (active) {
-          setReleases([...CURRENT_RELEASE_NOTES, ...installers.map(releaseFromInstaller)]);
+          const currentKeys = new Set(CURRENT_RELEASE_NOTES.map(
+            (release) => `${release.version}:${release.platform ?? ''}`,
+          ));
+          const publishedReleases = installers
+            .map(releaseFromInstaller)
+            .filter((release) => !currentKeys.has(
+              `${release.version}:${release.platform ?? ''}`,
+            ));
+          setReleases([...CURRENT_RELEASE_NOTES, ...publishedReleases]);
         }
       })
       .catch((loadError: unknown) => {

@@ -4,7 +4,7 @@ Aplicación móvil multiplataforma para controlar una instalación de HELIX Desk
 
 ## Estado de la auditoría
 
-**Estado: Android `mobile-v0.5.0` está publicado con APK firmado universal y variantes por ABI. La disponibilidad de esta versión en el catálogo de la landing debe verificarse por separado; no hay prueba de instalación en dispositivo físico.**
+**Estado: Android `mobile-v0.10.0` está publicado en GitHub con APK universal y variantes por ABI, firmados oficialmente y con SHA-256 verificados. Su selección en el catálogo de descargas de la landing y la instalación en un teléfono físico no se han verificado.**
 
 El agente expone un protocolo JSON sobre WebSocket y autentica con `HELIX_WS_TOKEN`. Para un host remoto, el móvil necesita un túnel SSH o un relay autorizado. El flujo existente de pairing temporal sigue disponible; el worktree actual también integra invitaciones QR v2 de cinco minutos, aprobación en Desktop y relay Cloudflare Worker. El Worker debe desplegarse y probarse en un teléfono antes de considerar funcional esa ruta en producción.
 
