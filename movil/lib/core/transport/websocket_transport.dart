@@ -12,6 +12,7 @@ class WebSocketHelixTransport implements HelixTransport {
   WebSocketHelixTransport({
     required this.uri,
     required this.token,
+    this.pingInterval = const Duration(seconds: 20),
     int maxReconnectAttempts = _defaultMaxReconnectAttempts,
   })  : _maxReconnectAttempts = maxReconnectAttempts,
         assert(maxReconnectAttempts > 0) {
@@ -26,12 +27,12 @@ class WebSocketHelixTransport implements HelixTransport {
 
   final Uri uri;
   final String token;
+  final Duration pingInterval;
   final int _maxReconnectAttempts;
   final _messages = StreamController<HelixMessage>.broadcast();
   final _states = StreamController<TransportState>.broadcast();
   WebSocketChannel? _channel;
   Timer? _reconnectTimer;
-  Timer? _keepaliveTimer;
   bool _closed = false;
   int _reconnectAttempt = 0;
   DateTime? _connectedSince;
@@ -55,7 +56,11 @@ class WebSocketHelixTransport implements HelixTransport {
 
   Future<void> _open() async {
     if (_closed) return;
-    final channel = connectAuthenticatedWebSocket(uri, token);
+    final channel = connectAuthenticatedWebSocket(
+      uri,
+      token,
+      pingInterval: pingInterval,
+    );
     _channel = channel;
     try {
       await channel.ready.timeout(
@@ -75,56 +80,33 @@ class WebSocketHelixTransport implements HelixTransport {
     }
     _connectedSince = DateTime.now();
     _states.add(TransportState.connected);
-    _startKeepalive(channel);
     channel.stream.listen(
       (value) {
         try {
-          final text = value is String ? value : (value is List<int> ? utf8.decode(value) : value.toString());
-          final message = HelixMessage.fromJson(text);
-          if (message.type != 'PONG') _messages.add(message);
+          final text = value is String
+              ? value
+              : (value is List<int> ? utf8.decode(value) : value.toString());
+          _messages.add(HelixMessage.fromJson(text));
         } on Object catch (error, stackTrace) {
           _messages.addError(error, stackTrace);
         }
       },
       onError: (Object error, StackTrace stackTrace) {
-        _stopKeepalive();
         _messages.addError(error, stackTrace);
         _scheduleReconnect();
       },
       onDone: () {
-        _stopKeepalive();
         if (identical(_channel, channel)) _channel = null;
         if (!_closed) _scheduleReconnect();
       },
     );
   }
 
-  void _startKeepalive(WebSocketChannel channel) {
-    _stopKeepalive();
-    _keepaliveTimer = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (_closed || !identical(_channel, channel)) {
-        _stopKeepalive();
-        return;
-      }
-      try {
-        channel.sink.add(const HelixMessage(type: 'PING').toJson());
-      } on Object {
-        _stopKeepalive();
-      }
-    });
-  }
-
-  void _stopKeepalive() {
-    _keepaliveTimer?.cancel();
-    _keepaliveTimer = null;
-  }
-
   void _scheduleReconnect() {
     if (_closed || _reconnectTimer != null) return;
     final connectedSince = _connectedSince;
     if (connectedSince != null &&
-        DateTime.now().difference(connectedSince) >=
-            _stableConnectionWindow) {
+        DateTime.now().difference(connectedSince) >= _stableConnectionWindow) {
       _reconnectAttempt = 0;
     }
     _connectedSince = null;
@@ -166,7 +148,6 @@ class WebSocketHelixTransport implements HelixTransport {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
-    _stopKeepalive();
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _states.add(TransportState.disconnected);

@@ -6,11 +6,18 @@ import 'package:helix_mobile/core/transport/helix_transport.dart';
 import 'package:helix_mobile/core/transport/websocket_transport.dart';
 
 void main() {
-  test('does not expose relay keepalive responses as agent messages', () async {
+  test('keeps legacy relays alive without application-level heartbeat messages',
+      () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final serverSocket = Completer<WebSocket>();
+    final applicationMessages = <dynamic>[];
     final serverSubscription = server.listen((request) async {
       final socket = await WebSocketTransformer.upgrade(request);
-      socket.add('{"type":"PONG","payload":{}}');
+      serverSocket.complete(socket);
+      socket.listen((value) {
+        applicationMessages.add(value);
+        socket.close(4403, 'Unexpected application heartbeat');
+      });
       socket.add('{"type":"agent_message","payload":{"text":"ready"}}');
     });
     final transport = WebSocketHelixTransport(
@@ -20,6 +27,7 @@ void main() {
         port: server.port,
       ),
       token: 'test-token-with-more-than-forty-characters-123456',
+      pingInterval: const Duration(milliseconds: 20),
     );
     final messages = <String>[];
     final messageSubscription =
@@ -27,8 +35,11 @@ void main() {
 
     try {
       await transport.connect();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final socket = await serverSocket.future;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(messages, ['agent_message']);
+      expect(applicationMessages, isEmpty);
+      expect(socket.readyState, WebSocket.open);
     } finally {
       await transport.close();
       await messageSubscription.cancel();
