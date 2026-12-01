@@ -390,6 +390,7 @@ export function sanitizeMobileMessage(
 ): {
   type:
     | 'USER_TEXT'
+    | 'PING'
     | 'CONFIRMATION_RESPONSE'
     | 'SKILLS_REQUEST'
     | 'MODELS_REQUEST'
@@ -404,6 +405,7 @@ export function sanitizeMobileMessage(
   const payload = message.payload
   if (
     (message.type !== 'USER_TEXT'
+      && message.type !== 'PING'
       && message.type !== 'CONFIRMATION_RESPONSE'
       && message.type !== 'SKILLS_REQUEST'
       && message.type !== 'MODELS_REQUEST'
@@ -418,6 +420,15 @@ export function sanitizeMobileMessage(
     || Array.isArray(payload)
   ) {
     return null
+  }
+  if (message.type === 'PING') {
+    if (Object.keys(payload).length > 0) return null
+    return {
+      type: 'PING',
+      payload: {},
+      source_device_id: deviceId,
+      source_device_name: deviceName,
+    }
   }
   if (message.type === 'SKILLS_REQUEST') {
     return {
@@ -1118,6 +1129,10 @@ export class RelayRoom extends DurableObject<Env> {
         : null
       if (!sanitized) {
         socket.close(4403, 'Mobile permission denied')
+        return
+      }
+      if (sanitized.type === 'PING') {
+        socket.send(JSON.stringify({ type: 'PONG', payload: {} }))
         return
       }
       this.sendToDesktop(JSON.stringify(sanitized))

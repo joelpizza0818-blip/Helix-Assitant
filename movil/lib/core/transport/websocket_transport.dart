@@ -80,7 +80,8 @@ class WebSocketHelixTransport implements HelixTransport {
       (value) {
         try {
           final text = value is String ? value : (value is List<int> ? utf8.decode(value) : value.toString());
-          _messages.add(HelixMessage.fromJson(text));
+          final message = HelixMessage.fromJson(text);
+          if (message.type != 'PONG') _messages.add(message);
         } on Object catch (error, stackTrace) {
           _messages.addError(error, stackTrace);
         }

@@ -20,6 +20,7 @@ Flutter ── WSS ──> Relay autenticado ── canal seguro ──> Desktop
 ## Reglas de implementación
 
 - Usar `wss` en relay; `ws` solo para el extremo local del túnel.
+- En relay, el Worker responde localmente al `PING` periódico del móvil con `PONG`; no reenvía keepalives como comandos al Desktop.
 - Aplicar timeout de handshake y límite de tamaño del frame.
 - Validar JSON como objeto antes de decodificar el envelope.
 - No reconectar acciones mutantes automáticamente.

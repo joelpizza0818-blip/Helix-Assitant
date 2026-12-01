@@ -6,6 +6,37 @@ import 'package:helix_mobile/core/transport/helix_transport.dart';
 import 'package:helix_mobile/core/transport/websocket_transport.dart';
 
 void main() {
+  test('does not expose relay keepalive responses as agent messages', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final serverSubscription = server.listen((request) async {
+      final socket = await WebSocketTransformer.upgrade(request);
+      socket.add('{"type":"PONG","payload":{}}');
+      socket.add('{"type":"agent_message","payload":{"text":"ready"}}');
+    });
+    final transport = WebSocketHelixTransport(
+      uri: Uri(
+        scheme: 'ws',
+        host: InternetAddress.loopbackIPv4.address,
+        port: server.port,
+      ),
+      token: 'test-token-with-more-than-forty-characters-123456',
+    );
+    final messages = <String>[];
+    final messageSubscription =
+        transport.messages.listen((message) => messages.add(message.type));
+
+    try {
+      await transport.connect();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(messages, ['agent_message']);
+    } finally {
+      await transport.close();
+      await messageSubscription.cancel();
+      await serverSubscription.cancel();
+      await server.close(force: true);
+    }
+  });
+
   test('stops reconnecting after repeated short-lived WebSocket sessions',
       () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

@@ -79,6 +79,23 @@ describe('HELIX Cloudflare relay', () => {
     })
   })
 
+  it('accepts only empty mobile keepalive pings', () => {
+    const deviceId = 'abcdefghijklmnopqrstuvwxyz123456'
+    expect(sanitizeMobileMessage({
+      type: 'PING',
+      payload: {},
+    }, deviceId, 'Test phone')).toEqual({
+      type: 'PING',
+      payload: {},
+      source_device_id: deviceId,
+      source_device_name: 'Test phone',
+    })
+    expect(sanitizeMobileMessage({
+      type: 'PING',
+      payload: { command: 'unexpected' },
+    }, deviceId, 'Test phone')).toBeNull()
+  })
+
   it('accepts only a well-formed response to an agent confirmation request', () => {
     const deviceId = 'abcdefghijklmnopqrstuvwxyz123456'
     const requestId = '7d1c9a50-cc15-4f4a-9ddb-0afc61fd9b83'
