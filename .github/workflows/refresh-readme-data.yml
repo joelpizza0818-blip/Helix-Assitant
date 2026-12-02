@@ -48,6 +48,7 @@ jobs:
       - name: Generate the updated README snapshot
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INSTALLER_REPO_TOKEN: ${{ secrets.INSTALLER_REPO_TOKEN }}
         run: node scripts/sync-readme-data.mjs
 
       - name: Check generated README data and local links
