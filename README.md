@@ -101,10 +101,10 @@ Gallery videos are opened on demand rather than eagerly downloaded on first load
 <!-- HELIX-DATA:download-rows:start -->
 | Product | Platform | Release / official download | Status |
 |---|---|---|---|
-| HELIX Normal | Windows x64 | [v0.9.2](https://github.com/joelpizza0818-blip/Helix-Assitant/releases) / [Download page](https://helix-assistant.vercel.app/download) | Source v0.9.2; no published public release found. |
+| HELIX Normal | Windows x64 | [v0.9.2](https://github.com/joelpizza0818-blip/Helix-Assitant/releases/tag/v0.9.2) / [Download page](https://helix-assistant.vercel.app/download) | Public release published; no installer asset is attached. Use the authenticated download page. |
 | HELIX Linux desktop | Linux x64 | [Download page](https://helix-assistant.vercel.app/download) | Latest published 0.9.0 via authenticated download; AppImage and .deb; unsigned, no auto-update. |
 | HELIX macOS desktop | macOS arm64 | [Download page](https://helix-assistant.vercel.app/download) | Latest published 0.9.0 via authenticated download; DMG and ZIP; unsigned, not notarized, no auto-update. |
-| HELIX Mobile | Android APK | [mobile-v0.11.0](https://github.com/joelpizza0818-blip/Helix-Assitant/releases) | Source mobile-v0.11.0; no published public release found. |
+| HELIX Mobile | Android APK | [mobile-v0.11.0](https://github.com/joelpizza0818-blip/Helix-Assitant/releases/tag/mobile-v0.11.0) | Published with four APK variants and SHA-256 sidecars. |
 | HELIX CLI | Node.js / npm | [npm package](https://www.npmjs.com/package/helix-assistant-cli) | npm latest 0.9.0; repository source is 0.9.2. |
 <!-- HELIX-DATA:download-rows:end -->
 
@@ -236,7 +236,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the complete testing command list and
 ## Project status
 
 <!-- HELIX-DATA:project-status:start -->
-Desktop 0.9.2: not published (no installer asset on the public release); Linux desktop: published 0.9.0; macOS desktop: published 0.9.0; Android 0.11.0: not published; CLI npm latest 0.9.0 (repository source 0.9.2).
+Desktop 0.9.2: published (no installer asset on the public release); Linux desktop: published 0.9.0; macOS desktop: published 0.9.0; Android 0.11.0: published; CLI npm latest 0.9.0 (repository source 0.9.2).
 <!-- HELIX-DATA:project-status:end -->
 
 ## License
