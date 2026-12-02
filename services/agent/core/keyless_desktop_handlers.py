@@ -1,4 +1,4 @@
-﻿"""Keyless provider handlers extracted from DesktopRequestHandler."""
+"""Keyless provider handlers extracted from DesktopRequestHandler."""
 
 from __future__ import annotations
 
@@ -91,7 +91,7 @@ class KeylessDesktopHandlers:
         if not provider or not hasattr(provider, "ensure_service"):
             return {
                 "started": False,
-                "error": "El proveedor OpenCode no estÃ¡ registrado en HELIX.",
+                "error": "El proveedor OpenCode no está registrado en HELIX.",
             }
         try:
             info = await asyncio.wait_for(provider.ensure_service(start=True), timeout=60)
@@ -102,8 +102,8 @@ class KeylessDesktopHandlers:
             return {
                 "started": False,
                 "error": (
-                    "OpenCode no estÃ¡ instalado o el servicio no respondiÃ³. "
-                    "InstÃ¡lalo con: npm install -g opencode-ai"
+                    "OpenCode no está instalado o el servicio no respondió. "
+                    "Instálalo con: npm install -g opencode-ai"
                 ),
             }
         # Populate the catalog and mark the provider usable before refreshing.
@@ -125,7 +125,7 @@ class KeylessDesktopHandlers:
         """Stop the OpenCode background service through its own CLI."""
         provider = self.provider_registry.get_registered_provider("opencode")
         if not provider or not hasattr(provider, "stop_service"):
-            return {"stopped": False, "error": "El proveedor OpenCode no estÃ¡ registrado."}
+            return {"stopped": False, "error": "El proveedor OpenCode no está registrado."}
         try:
             result = await asyncio.wait_for(provider.stop_service(), timeout=60)
         except Exception as exc:
@@ -142,7 +142,7 @@ class KeylessDesktopHandlers:
         """Create a fresh single-use OpenCode pairing link."""
         provider = self.provider_registry.get_registered_provider("opencode")
         if not provider or not hasattr(provider, "create_pairing_link"):
-            return {"ok": False, "error": "El proveedor OpenCode no estÃ¡ registrado en HELIX."}
+            return {"ok": False, "error": "El proveedor OpenCode no está registrado en HELIX."}
         try:
             return await asyncio.wait_for(provider.create_pairing_link(), timeout=60)
         except Exception as exc:
@@ -170,7 +170,7 @@ class KeylessDesktopHandlers:
                 "Token de GitHub guardado y Copilot verificado."
                 if session_token
                 else error.get("message")
-                or "Token guardado, pero Copilot no estÃ¡ activo para esta cuenta."
+                or "Token guardado, pero Copilot no está activo para esta cuenta."
             ),
             "hint": "" if session_token else error.get("hint", ""),
         }
@@ -189,7 +189,7 @@ class KeylessDesktopHandlers:
                 return {
                     "provider_id": "copilot",
                     "state": "unsupported",
-                    "detail": "El gestor de sesiones no estÃ¡ disponible.",
+                    "detail": "El gestor de sesiones no está disponible.",
                 }
             try:
                 result = await asyncio.wait_for(
@@ -202,8 +202,8 @@ class KeylessDesktopHandlers:
                     "provider_id": "copilot",
                     "state": "error",
                     "authenticated": bool(self.keyless_auth_manager.get_saved_copilot_token()),
-                    "detail": "No se pudo comprobar la sesiÃ³n de Copilot.",
-                    "hint": "Comprueba tu conexiÃ³n y vuelve a intentarlo.",
+                    "detail": "No se pudo comprobar la sesión de Copilot.",
+                    "hint": "Comprueba tu conexión y vuelve a intentarlo.",
                 }
             data["name"] = "GitHub Copilot"
             data["models_count"] = len(
@@ -218,7 +218,7 @@ class KeylessDesktopHandlers:
                     "provider_id": "opencode",
                     "state": "unsupported",
                     "running": False,
-                    "detail": "El proveedor OpenCode no estÃ¡ registrado.",
+                    "detail": "El proveedor OpenCode no está registrado.",
                 }
             try:
                 data = await asyncio.wait_for(provider.status(), timeout=70)
@@ -244,7 +244,7 @@ class KeylessDesktopHandlers:
                     "provider_id": "claude_code",
                     "state": "unsupported",
                     "running": False,
-                    "detail": "El proveedor Claude Code no estÃ¡ registrado.",
+                    "detail": "El proveedor Claude Code no está registrado.",
                 }
             try:
                 data = await asyncio.wait_for(provider.status(), timeout=15)
@@ -267,7 +267,7 @@ class KeylessDesktopHandlers:
                 return {
                     "provider_id": "openai_codex",
                     "state": "unsupported",
-                    "detail": "El gestor de sesiones no estÃ¡ disponible.",
+                    "detail": "El gestor de sesiones no está disponible.",
                 }
             try:
                 data = self.keyless_auth_manager.codex_status().as_dict()
@@ -276,7 +276,7 @@ class KeylessDesktopHandlers:
                 data = {
                     "provider_id": "openai_codex",
                     "state": "error",
-                    "detail": "No se pudo leer la sesiÃ³n de Codex.",
+                    "detail": "No se pudo leer la sesión de Codex.",
                 }
             data["name"] = "OpenAI (Codex)"
             data["has_manual_token"] = bool(
@@ -299,7 +299,7 @@ class KeylessDesktopHandlers:
                     "provider_id": "antigravity",
                     "state": "unsupported",
                     "running": False,
-                    "detail": "El proveedor Antigravity no estÃ¡ registrado.",
+                    "detail": "El proveedor Antigravity no está registrado.",
                 }
             try:
                 data = await asyncio.wait_for(provider.status(), timeout=15)
@@ -370,13 +370,13 @@ class KeylessDesktopHandlers:
                 return {
                     "status": "error",
                     "provider_id": provider_id,
-                    "message": result.get("error") or result.get("output") or "No se pudo cerrar la sesiÃ³n.",
+                    "message": result.get("error") or result.get("output") or "No se pudo cerrar la sesión.",
                 }
         elif provider_id == "claude_code":
             return {
                 "status": "unsupported",
                 "provider_id": provider_id,
-                "message": "Claude Code no expone una sesiÃ³n que HELIX pueda cerrar.",
+                "message": "Claude Code no expone una sesión que HELIX pueda cerrar.",
             }
         elif provider_id == "antigravity":
             provider = self.provider_registry.get_registered_provider("antigravity")
@@ -423,7 +423,7 @@ class KeylessDesktopHandlers:
         if not installed:
             return {
                 "status": "not_installed",
-                "message": "Codex Desktop no estÃ¡ instalado. DescÃ¡rgalo en openai.com/codex.",
+                "message": "Codex Desktop no está instalado. Descárgalo en openai.com/codex.",
             }
 
         token = await self.keyless_auth_manager.get_codex_desktop_token_or_refresh()
@@ -432,7 +432,7 @@ class KeylessDesktopHandlers:
             return {
                 "status": "not_logged_in",
                 "message": error.get("message")
-                or "Codex Desktop estÃ¡ instalado pero no hay sesiÃ³n activa. Abre Codex e inicia sesiÃ³n.",
+                or "Codex Desktop está instalado pero no hay sesión activa. Abre Codex e inicia sesión.",
                 "hint": error.get("hint", ""),
             }
 
@@ -463,7 +463,7 @@ class KeylessDesktopHandlers:
         return {
             "status": "error",
             "message": error.get("message")
-            or "No se pudo renovar el token. Abre Codex Desktop e inicia sesiÃ³n de nuevo.",
+            or "No se pudo renovar el token. Abre Codex Desktop e inicia sesión de nuevo.",
             "hint": error.get("hint", ""),
         }
 
@@ -479,20 +479,20 @@ class KeylessDesktopHandlers:
             return {
                 "status": "unsupported",
                 "provider_id": "antigravity",
-                "message": "El proveedor Antigravity no estÃ¡ registrado.",
+                "message": "El proveedor Antigravity no está registrado.",
             }
         if getattr(provider, "has_session", lambda: False)():
             return {
                 "status": "connected",
                 "provider_id": "antigravity",
-                "message": "Antigravity ya tiene una sesiÃ³n activa.",
+                "message": "Antigravity ya tiene una sesión activa.",
             }
         task = getattr(self, "_antigravity_login_task", None)
         if task is not None and not task.done():
             return {
                 "status": "pending",
                 "provider_id": "antigravity",
-                "message": "Ya hay un inicio de sesiÃ³n en curso. Completa la autorizaciÃ³n en el navegador.",
+                "message": "Ya hay un inicio de sesión en curso. Completa la autorización en el navegador.",
             }
 
         async def run_login() -> None:
@@ -508,5 +508,5 @@ class KeylessDesktopHandlers:
         return {
             "status": "pending",
             "provider_id": "antigravity",
-            "message": "Se abriÃ³ el navegador. Autoriza tu cuenta de Google y vuelve a HELIX.",
+            "message": "Se abrió el navegador. Autoriza tu cuenta de Google y vuelve a HELIX.",
         }
