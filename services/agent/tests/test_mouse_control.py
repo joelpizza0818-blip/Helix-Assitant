@@ -19,6 +19,11 @@ def _valid_screenshot_bytes():
     return image_buffer.getvalue()
 
 
+@pytest.fixture
+def _mock_pyautogui_available(monkeypatch):
+    monkeypatch.setattr(mouse_tool_module, "_PYAUTOGUI_AVAILABLE", True)
+
+
 @pytest.mark.parametrize(
     "params",
     [
@@ -111,7 +116,9 @@ def test_mouse_tool_escalates_consequential_coordinate_targets():
 
 
 @pytest.mark.asyncio
-async def test_mouse_tool_rejects_out_of_screen_coordinates_before_click(monkeypatch):
+async def test_mouse_tool_rejects_out_of_screen_coordinates_before_click(
+    monkeypatch, _mock_pyautogui_available
+):
     click = Mock()
     monkeypatch.setattr(mouse_tool_module.pyautogui, "size", lambda: (100, 80))
     monkeypatch.setattr(mouse_tool_module.pyautogui, "click", click)
@@ -129,7 +136,7 @@ async def test_mouse_tool_rejects_out_of_screen_coordinates_before_click(monkeyp
 
 @pytest.mark.asyncio
 async def test_mouse_tool_runs_click_off_event_loop_with_validated_coordinates(
-    monkeypatch,
+    monkeypatch, _mock_pyautogui_available
 ):
     click = Mock()
     monkeypatch.setattr(mouse_tool_module.pyautogui, "size", lambda: (100, 80))
@@ -148,7 +155,9 @@ async def test_mouse_tool_runs_click_off_event_loop_with_validated_coordinates(
 
 
 @pytest.mark.asyncio
-async def test_mouse_action_returns_post_action_screenshot_when_allowed(monkeypatch):
+async def test_mouse_action_returns_post_action_screenshot_when_allowed(
+    monkeypatch, _mock_pyautogui_available
+):
     click = Mock()
     screenshot = _valid_screenshot_bytes()
     monkeypatch.setattr(mouse_tool_module.pyautogui, "size", lambda: (100, 80))
@@ -176,7 +185,9 @@ async def test_mouse_action_returns_post_action_screenshot_when_allowed(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_mouse_action_rejects_invalid_post_action_image(monkeypatch):
+async def test_mouse_action_rejects_invalid_post_action_image(
+    monkeypatch, _mock_pyautogui_available
+):
     monkeypatch.setattr(mouse_tool_module.pyautogui, "size", lambda: (100, 80))
     monkeypatch.setattr(mouse_tool_module.pyautogui, "click", Mock())
     monkeypatch.setattr(
@@ -201,7 +212,9 @@ async def test_mouse_action_rejects_invalid_post_action_image(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_mouse_action_reports_uncertain_effect_when_capture_fails(monkeypatch):
+async def test_mouse_action_reports_uncertain_effect_when_capture_fails(
+    monkeypatch, _mock_pyautogui_available
+):
     monkeypatch.setattr(mouse_tool_module.pyautogui, "size", lambda: (100, 80))
     monkeypatch.setattr(mouse_tool_module.pyautogui, "click", Mock())
 

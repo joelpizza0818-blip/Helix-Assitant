@@ -15,7 +15,7 @@ import re
 import shutil
 import subprocess
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Iterable
 
 logger = logging.getLogger(__name__)
@@ -48,7 +48,7 @@ def _tokens(value: str) -> tuple[str, ...]:
 def _match_score(candidate: str, requested: str) -> int:
     """Puntúa un nombre de archivo/acceso contra el nombre pedido."""
 
-    candidate_tokens = _tokens(Path(candidate).stem)
+    candidate_tokens = _tokens(PureWindowsPath(candidate).stem)
     requested_tokens = _tokens(requested)
     if not candidate_tokens or not requested_tokens:
         return 0
