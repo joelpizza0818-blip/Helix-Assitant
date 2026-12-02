@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import type { HelixSettings } from '../../../types/global'
 import '../Toolbox.css'
 
@@ -19,6 +19,47 @@ const PERMISSION_LEVELS = [
 export default function SecuritySection({ settings, onSave }: Props) {
   const [newPath, setNewPath] = useState('')
   const [newApp, setNewApp] = useState('')
+  const [elevationStatus, setElevationStatus] = useState<{
+    platform: string
+    isElevated: boolean
+    canElevate: boolean
+  } | null>(null)
+  const [elevating, setElevating] = useState(false)
+  const [elevationFeedback, setElevationFeedback] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    window.helix?.getElevationStatus?.()
+      .then((status) => {
+        if (active) setElevationStatus(status)
+      })
+      .catch(() => {
+        if (active) setElevationStatus(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const handleRelaunchElevated = async () => {
+    if (!window.helix?.relaunchElevated) return
+    setElevating(true)
+    setElevationFeedback(null)
+    try {
+      const res = await window.helix.relaunchElevated()
+      if (!res.ok) {
+        if (res.cancelled) {
+          setElevationFeedback('Relanzamiento cancelado.')
+        } else if (res.error) {
+          setElevationFeedback(res.error)
+        }
+      }
+    } catch (error) {
+      setElevationFeedback(error instanceof Error ? error.message : 'No se pudo relanzar como Administrador.')
+    } finally {
+      setElevating(false)
+    }
+  }
 
   const handleAddPath = () => {
     if (!newPath.trim()) return
@@ -51,6 +92,37 @@ export default function SecuritySection({ settings, onSave }: Props) {
         HELIX enforces strict privilege separation. The AI model never receives unfettered system access; all actions traverse the policy engine and permission manager.
       </p>
 
+      {elevationStatus && (
+        <div className="toolbox-card">
+          <div className="toolbox-card__header">
+            <span className="toolbox-card__title">System Privileges (UAC)</span>
+            <span className="text-xs text-muted">
+              {elevationStatus.isElevated ? 'Administrador' : 'Estándar'}
+            </span>
+          </div>
+          <p className="text-xs text-muted" style={{ marginBottom: 12 }}>
+            {elevationStatus.isElevated
+              ? 'HELIX Desktop se está ejecutando con permisos elevados de Administrador.'
+              : 'HELIX Desktop se ejecuta con permisos estándar. Si una tarea de archivos, sistema o Computer Use requiere privilegios elevados, puedes confirmarlos por acción o relanzar HELIX como Administrador.'}
+          </p>
+          {elevationStatus.canElevate && !elevationStatus.isElevated && (
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={elevating}
+              onClick={handleRelaunchElevated}
+            >
+              {elevating ? 'Solicitando elevación...' : 'Relanzar como Administrador'}
+            </button>
+          )}
+          {elevationFeedback && (
+            <p className="text-xs text-muted" style={{ marginTop: 8 }}>
+              {elevationFeedback}
+            </p>
+          )}
+        </div>
+      )}
+
       <div className="toolbox-card">
         <div className="toolbox-card__header">
           <span className="toolbox-card__title">Confirmation Policy</span>
@@ -69,9 +141,10 @@ export default function SecuritySection({ settings, onSave }: Props) {
             permissions_mode: event.target.value as HelixSettings['permissions_mode']
           })}
         >
-          <option value="ALWAYS_ASK">Always Ask — confirm every tool action</option>
+          <option value="ALWAYS_ASK">Always Ask — confirm non-routine actions</option>
           <option value="AUTO_APPROVE">Auto Approve — gate system and critical actions</option>
           <option value="SMART_APPROVAL">Smart Approval — gate modifications and risky context</option>
+          <option value="ALLOW_ALL">Allow All — no confirmation prompts</option>
         </select>
         <div style={{ height: 10 }} />
         <label className="form-label" htmlFor="auto-approve-up-to">
@@ -91,10 +164,16 @@ export default function SecuritySection({ settings, onSave }: Props) {
           <option value="MODIFY">Modify</option>
         </select>
         <p className="text-xs text-muted" style={{ marginTop: 8 }}>
-          This limit applies to Smart Approval. Auto Approve permits non-system and non-critical actions;
-          Always Ask confirms every action. Shell commands, dangerous operations, and protected resources
-          still require confirmation.
+          This limit applies only to Smart Approval. Always Ask confirms non-routine actions;
+          Auto Approve runs non-system actions without repeated prompts; Allow All bypasses every
+          confirmation prompt, including shell, system, and protected actions. Commands rejected
+          by the shell security filter remain blocked. Use Allow All only when you trust the task.
         </p>
+        {settings.permissions_mode === 'ALLOW_ALL' && (
+          <p className="text-xs" role="alert" style={{ marginTop: 8, color: 'var(--orange)' }}>
+            Allow All is active. HELIX will run supported tools without asking for approval.
+          </p>
+        )}
       </div>
 
       {/* ── Command Sandboxing & Isolation ───────────────────── */}
@@ -128,7 +207,7 @@ export default function SecuritySection({ settings, onSave }: Props) {
           <select
             id="sandbox-mode"
             className="form-input"
-            value={settings.sandbox_mode || 'restricted'}
+            value={settings.sandbox_mode === 'isolated' ? 'isolated' : 'restricted'}
             disabled={!settings.sandbox_enabled}
             onChange={(e) => void onSave({
               sandbox_mode: e.target.value as HelixSettings['sandbox_mode']
@@ -136,8 +215,6 @@ export default function SecuritySection({ settings, onSave }: Props) {
           >
             <option value="restricted">Restricted Environment — Process isolation & sanitized environment (Default)</option>
             <option value="isolated">Isolated Subprocess — Clean system PATH & cleared environment variables</option>
-            <option value="windows_sandbox">Windows Sandbox — Disposable lightweight Hyper-V container</option>
-            <option value="docker">Docker Container — Isolated containerized environment</option>
           </select>
         </div>
       </div>

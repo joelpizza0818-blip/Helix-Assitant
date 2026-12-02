@@ -32,6 +32,8 @@ jobs:
         id: branch
         shell: bash
         run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           branch="docs/refresh-generated-readme-data"
           git fetch origin main
           if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
@@ -46,6 +48,7 @@ jobs:
       - name: Generate the updated README snapshot
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INSTALLER_REPO_TOKEN: ${{ secrets.INSTALLER_REPO_TOKEN }}
         run: node scripts/sync-readme-data.mjs
 
       - name: Check generated README data and local links
@@ -57,8 +60,6 @@ jobs:
           BRANCH: ${{ steps.branch.outputs.name }}
         shell: bash
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add README.md docs/project-data.json
           if git diff --cached --quiet; then
             echo "Generated README data is already current."

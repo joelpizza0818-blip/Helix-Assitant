@@ -133,6 +133,44 @@ def test_tool_registry_discovers_desktop_tools():
     assert registry.get_tool("computer.click_element") is not None
     assert registry.get_tool("keyboard.press_key") is not None
 
+
+def test_native_tool_discovery_never_registers_duplicate_names():
+    registry = ToolRegistry()
+    tools_dir = Path(__file__).resolve().parents[1] / "tools"
+    registered: list[str] = []
+    register = registry.register_tool
+
+    def tracking_register(tool, source="native"):
+        registered.append(tool.name)
+        register(tool, source)
+
+    registry.register_tool = tracking_register
+    registry.auto_discover(str(tools_dir))
+
+    duplicates = sorted({name for name in registered if registered.count(name) > 1})
+    assert duplicates == []
+
+
+def test_legacy_click_by_label_tool_keeps_its_own_name():
+    registry = ToolRegistry()
+    tools_dir = Path(__file__).resolve().parents[1] / "tools"
+
+    registry.auto_discover(str(tools_dir))
+
+    # El Computer Use Engine conserva ``computer.click_element`` (element_id);
+    # la herramienta heredada que busca por etiqueta visible no debe pisarlo.
+    legacy = registry.get_tool("computer.click_named_control")
+    assert legacy is not None
+    assert legacy.validate_params({"description": "Save"})
+    assert registry.get_tool("computer.click_element").validate_params(
+        {
+            "window_id": "win:12345",
+            "element_id": "cu-0123456789ab",
+            "target_description": "Save button",
+        }
+    )
+
+
 def test_context_manager():
     cm = ContextManager(
         max_tokens=1000,

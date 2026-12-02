@@ -66,8 +66,8 @@ class BrowserRecoveryController:
         message += (
             " Inspect the current page with get_content or screenshot, then choose a "
             "different safe strategy; do not repeat the action until its result is verified. "
-            "If the browser process stopped, the next request will reopen Playwright with "
-            "the same isolated HELIX profile."
+            "If the browser connection stopped, reconnect the selected browser target in "
+            "HELIX Toolbox before continuing."
         )
         observation = failure["last_observed_page"]
         if observation is not None:

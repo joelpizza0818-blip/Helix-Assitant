@@ -9,7 +9,15 @@ import subprocess
 from typing import Any, Dict, Optional
 from dataclasses import dataclass
 from .base_tool import BaseTool, ToolResult
-from services.agent.os.factory import get_os_adapter
+from services.agent.os.user_runtime import (
+    build_user_env,
+    clear_runtime_cache,
+    resolve_working_dir,
+)
+from services.agent.security.elevation import (
+    is_process_elevated,
+    run_elevated_powershell,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +27,8 @@ class ShellResult:
     stderr: str
     exit_code: int
     execution_time_ms: float
+    cwd: Optional[str] = None
+    sandboxed: bool = False
 
 class ShellTool(BaseTool):
     def __init__(self):
@@ -27,6 +37,7 @@ class ShellTool(BaseTool):
         self.block_elevated_execution = True
         self.sandbox_enabled = False
         self.sandbox_mode = 'restricted'
+        self.workspace_dir = ''
 
     def configure(self, settings: Dict[str, Any]) -> None:
         shell_type = settings.get('shell_type', self.default_shell_type)
@@ -59,8 +70,12 @@ class ShellTool(BaseTool):
             self.block_elevated_execution = settings['block_elevated_execution']
         if isinstance(settings.get('sandbox_enabled'), bool):
             self.sandbox_enabled = settings['sandbox_enabled']
-        if settings.get('sandbox_mode') in {'restricted', 'isolated', 'windows_sandbox', 'docker'}:
+        if settings.get('sandbox_mode') in {'restricted', 'isolated'}:
             self.sandbox_mode = settings['sandbox_mode']
+        workspace_dir = settings.get('workspace_dir')
+        if isinstance(workspace_dir, str):
+            self.workspace_dir = workspace_dir.strip()
+        clear_runtime_cache()
 
     @staticmethod
     def _startupinfo():
@@ -109,8 +124,11 @@ class ShellTool(BaseTool):
         if not isinstance(params, dict):
             return False
         if not set(params).issubset(
-            {"command", "working_dir", "timeout", "shell_type"}
+            {"command", "working_dir", "timeout", "shell_type", "elevated"}
         ):
+            return False
+        elevated = params.get("elevated", False)
+        if not isinstance(elevated, bool):
             return False
         command = params.get("command")
         if not isinstance(command, str) or not command.strip() or len(command) > 32_000:
@@ -193,56 +211,33 @@ class ShellTool(BaseTool):
             return False
         return True
 
-    def _can_use_os_adapter(
-        self,
-        shell_type: str,
-        working_dir: Optional[str],
-        timeout: int,
-    ) -> bool:
-        """Use the native OS contract only for its unmodified default path.
-
-        The adapter API is synchronous and intentionally has no working-directory,
-        custom-timeout, or environment parameters. Those cases continue through
-        the hardened subprocess path below so callers do not lose those controls.
-        """
-        return (
-            not self.sandbox_enabled
-            and shell_type == self.default_shell_type
-            and working_dir is None
-            and timeout == 30
-        )
-
-    async def _execute_via_os_adapter(self, command: str) -> ShellResult:
-        start_time = time.time()
-        try:
-            result = await asyncio.to_thread(get_os_adapter().execute_command, command)
-            stdout = str(result.get("stdout", ""))
-            stderr = str(result.get("stderr", ""))
-            exit_code = int(result.get("exit_code", result.get("returncode", -1)))
-        except Exception as error:
-            stdout, stderr, exit_code = "", str(error), -1
-        return ShellResult(
-            stdout=stdout,
-            stderr=stderr,
-            exit_code=exit_code,
-            execution_time_ms=(time.time() - start_time) * 1000,
-        )
-
     async def execute_command(self, command: str, working_dir: Optional[str] = None, timeout: int = 30, shell_type: Optional[str] = None) -> ShellResult:
         start_time = time.time()
+        resolved_dir = resolve_working_dir(
+            working_dir, workspace_dir=self.workspace_dir or None
+        )
         try:
             if not self.validate_command(command):
                 return ShellResult(
                     stdout="",
                     stderr="Execution blocked: Command rejected by security policy (prohibited elevated, encoded, or dynamic execution).",
                     exit_code=-1,
-                    execution_time_ms=0.0
+                    execution_time_ms=0.0,
+                    cwd=resolved_dir,
+                    sandboxed=bool(self.sandbox_enabled),
                 )
 
-            requested_shell_type = shell_type
             shell_type = shell_type or self.default_shell_type
-            if requested_shell_type is None and self._can_use_os_adapter(shell_type, working_dir, timeout):
-                return await self._execute_via_os_adapter(command)
+
+            if not os.path.isdir(resolved_dir):
+                return ShellResult(
+                    stdout="",
+                    stderr=f"Working directory does not exist: {resolved_dir}",
+                    exit_code=127,
+                    execution_time_ms=(time.time() - start_time) * 1000,
+                    cwd=resolved_dir,
+                    sandboxed=bool(self.sandbox_enabled),
+                )
 
             if shell_type == 'cmd':
                 if os.name != "nt":
@@ -269,10 +264,14 @@ class ShellTool(BaseTool):
             else:
                 raise ValueError(f"Unsupported shell type: {shell_type}")
                 
-            env = self._create_sandboxed_env() if self.sandbox_enabled else None
+            env = (
+                self._create_sandboxed_env()
+                if self.sandbox_enabled
+                else build_user_env(sandbox=False)
+            )
 
             process_kwargs = {
-                "cwd": working_dir,
+                "cwd": resolved_dir,
                 "env": env,
                 "stdout": asyncio.subprocess.PIPE,
                 "stderr": asyncio.subprocess.PIPE,
@@ -288,13 +287,31 @@ class ShellTool(BaseTool):
                 exit_code = process.returncode
             except asyncio.TimeoutError:
                 process.kill()
-                stdout, stderr, exit_code = "", "Command timed out", -1
+                # El timeout cancela communicate(), así que nadie más va a recolectar
+                # al hijo: sin wait() quedaría como zombie y con los pipes abiertos.
+                # Se descarta su salida y se conserva el resultado del timeout.
+                try:
+                    await process.wait()
+                except Exception:
+                    logger.debug(
+                        "Failed to reap shell process after timeout", exc_info=True
+                    )
+                stdout, stderr, exit_code = "", "Command timed out", -2
                 
         except Exception as e:
-            stdout, stderr, exit_code = "", str(e), -1
+            # Keep policy rejection (-1) distinct from launch/configuration
+            # failures so the UI can suggest permission or installation fixes.
+            stdout, stderr, exit_code = "", f"Shell launch failed: {type(e).__name__}: {e}", 127
 
         exec_time = (time.time() - start_time) * 1000
-        return ShellResult(stdout=stdout, stderr=stderr, exit_code=exit_code, execution_time_ms=exec_time)
+        return ShellResult(
+            stdout=stdout,
+            stderr=stderr,
+            exit_code=exit_code,
+            execution_time_ms=exec_time,
+            cwd=resolved_dir,
+            sandboxed=bool(self.sandbox_enabled),
+        )
 
     async def execute(self, params: Dict[str, Any]) -> ToolResult:
         if not self.validate_params(params):
@@ -304,6 +321,27 @@ class ShellTool(BaseTool):
                 error="Invalid shell parameters. Check command, working directory, shell, and timeout.",
             )
         command = params["command"]
+        if params.get("elevated") is True and not is_process_elevated():
+            if not self.validate_command(command):
+                return ToolResult(
+                    success=False,
+                    output=None,
+                    error="Command blocked by shell security policy.",
+                )
+            ok, stdout, stderr, exit_code = await run_elevated_powershell(
+                command,
+                timeout=params.get("timeout", self.default_timeout),
+            )
+            res = ShellResult(
+                stdout=stdout,
+                stderr=stderr,
+                exit_code=exit_code,
+                execution_time_ms=0.0,
+                cwd=params.get("working_dir"),
+                sandboxed=False,
+            )
+            return ToolResult(success=ok, output=res, error=stderr if not ok else None)
+
         res = await self.execute_command(
             command,
             params.get("working_dir"),

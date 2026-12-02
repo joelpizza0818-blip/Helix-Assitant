@@ -28,6 +28,9 @@ class HelixSession {
   final _events = StreamController<HelixMessage>.broadcast();
   final _pending = <String, Completer<HelixMessage>>{};
   final _pendingRelayRequests = <String, Completer<Map<String, dynamic>>>{};
+  final _pendingRelayModelRequests =
+      <String, Completer<List<Map<String, dynamic>>>>{};
+  final _pendingRelayModelSelectionRequests = <String, Completer<void>>{};
   late final StreamSubscription<HelixMessage> _subscription;
   final _random = Random.secure();
 
@@ -54,8 +57,10 @@ class HelixSession {
   Future<void> sendUserText({
     required String text,
     required String conversationId,
+    List<Map<String, String>> conversationHistory = const [],
     List<Map<String, dynamic>>? attachments,
     String? model,
+    bool mobileShellCommand = false,
   }) =>
       transport.send(
         HelixMessage(
@@ -65,11 +70,11 @@ class HelixSession {
             'conversation_id': sourceDeviceId == null
                 ? conversationId
                 : 'mobile_$sourceDeviceId',
-            'conversation_history': const <Map<String, String>>[],
+            'conversation_history': conversationHistory,
             if (attachments != null && attachments.isNotEmpty)
               'attachments': attachments,
-            if (model != null && model.isNotEmpty)
-              'model': model,
+            if (model != null && model.isNotEmpty) 'model': model,
+            if (mobileShellCommand) 'mobile_shell_command': true,
             if (sourceDeviceId != null) ...{
               'input_source': 'mobile',
               'source_device_id': sourceDeviceId,
@@ -92,6 +97,75 @@ class HelixSession {
     return skills
         .whereType<Map>()
         .map((skill) => Map<String, dynamic>.from(skill))
+        .toList(growable: false);
+  }
+
+  Future<List<Map<String, dynamic>>> requestModels() async {
+    if (!relaySkillsRequests) {
+      final response = await request('GET_MODELS');
+      return _parseModels(response.payload['items']);
+    }
+
+    final correlationId =
+        '${DateTime.now().microsecondsSinceEpoch}-${_random.nextInt(1 << 32)}';
+    final completer = Completer<List<Map<String, dynamic>>>();
+    _pendingRelayModelRequests[correlationId] = completer;
+    try {
+      await transport.send(HelixMessage(
+        type: 'MODELS_REQUEST',
+        payload: {'correlation_id': correlationId},
+      ));
+      return await completer.future.timeout(requestTimeout);
+    } finally {
+      _pendingRelayModelRequests.remove(correlationId);
+    }
+  }
+
+  Future<void> saveModelSelection({
+    required String modelId,
+    required String providerId,
+  }) async {
+    if (!relaySkillsRequests) {
+      await request('SAVE_SETTINGS', {
+        'settings': {
+          'default_model': modelId,
+          'preferred_provider': providerId,
+        },
+      });
+      return;
+    }
+
+    final correlationId =
+        '${DateTime.now().microsecondsSinceEpoch}-${_random.nextInt(1 << 32)}';
+    final completer = Completer<void>();
+    _pendingRelayModelSelectionRequests[correlationId] = completer;
+    try {
+      await transport.send(HelixMessage(
+        type: 'MODEL_SELECTION_REQUEST',
+        payload: {
+          'correlation_id': correlationId,
+          'model_id': modelId,
+          'provider_id': providerId,
+        },
+      ));
+      await completer.future.timeout(requestTimeout);
+    } finally {
+      _pendingRelayModelSelectionRequests.remove(correlationId);
+    }
+  }
+
+  List<Map<String, dynamic>> _parseModels(Object? value) {
+    if (value is! List) {
+      throw const FormatException(
+          'HELIX Desktop returned an invalid model list.');
+    }
+    if (value.any((model) => model is! Map)) {
+      throw const FormatException(
+          'HELIX Desktop returned an invalid model list.');
+    }
+    return value
+        .whereType<Map>()
+        .map((model) => Map<String, dynamic>.from(model))
         .toList(growable: false);
   }
 
@@ -221,6 +295,49 @@ class HelixSession {
         HelixMessage(type: 'TASK_CANCEL', payload: {'task_id': taskId}),
       );
 
+  /// Sends one voice protocol message.
+  ///
+  /// SSH forwards raw `VOICE_*` types to the agent. Relay mode wraps them in a
+  /// `VOICE_MESSAGE` envelope so the Worker can validate and route the voice
+  /// traffic without forwarding arbitrary WebSocket message types.
+  Future<void> answerQuestion({
+    required String requestId,
+    required String key,
+    required String text,
+  }) =>
+      transport.send(HelixMessage(
+        type: 'USER_QUESTION_ANSWER',
+        payload: {
+          'request_id': requestId,
+          'key': key,
+          'text': text,
+          'answered_by': 'mobile',
+          if (sourceDeviceId != null) ...{
+            'conversation_id': 'mobile_$sourceDeviceId',
+            'source_device_id': sourceDeviceId,
+          },
+        },
+      ));
+
+  Future<void> sendVoiceMessage(
+    String voiceType,
+    Map<String, dynamic> payload,
+  ) {
+    if (!RegExp(r'^VOICE_[A-Z_]{3,40}$').hasMatch(voiceType)) {
+      throw ArgumentError.value(voiceType, 'voiceType', 'Invalid voice type');
+    }
+    if (relaySkillsRequests) {
+      return transport.send(HelixMessage(
+        type: 'VOICE_MESSAGE',
+        payload: {
+          'voice_type': voiceType,
+          'voice_payload': payload,
+        },
+      ));
+    }
+    return transport.send(HelixMessage(type: voiceType, payload: payload));
+  }
+
   void _handleMessage(HelixMessage message) {
     if (message.type == 'HELIX_DEVICE_READY') {
       final deviceId = message.payload['device_id'];
@@ -247,6 +364,45 @@ class HelixSession {
                   'HELIX returned an invalid subagent result.'),
             );
           }
+        }
+        return;
+      }
+    }
+    if (message.type == 'models_response') {
+      final correlationId = message.payload['correlation_id'];
+      final completer = correlationId is String
+          ? _pendingRelayModelRequests[correlationId]
+          : null;
+      if (completer != null && !completer.isCompleted) {
+        final error = message.payload['error'];
+        if (error is String) {
+          completer.completeError(StateError(error));
+        } else {
+          try {
+            completer.complete(_parseModels(message.payload['models']));
+          } on FormatException catch (error) {
+            completer.completeError(error);
+          }
+        }
+        return;
+      }
+    }
+    if (message.type == 'model_selection_response') {
+      final correlationId = message.payload['correlation_id'];
+      final completer = correlationId is String
+          ? _pendingRelayModelSelectionRequests[correlationId]
+          : null;
+      if (completer != null && !completer.isCompleted) {
+        final error = message.payload['error'];
+        if (error is String) {
+          completer.completeError(StateError(error));
+        } else if (message.payload['success'] == true) {
+          completer.complete();
+        } else {
+          completer.completeError(
+            const FormatException(
+                'HELIX Desktop rejected the model selection.'),
+          );
         }
         return;
       }
@@ -278,6 +434,18 @@ class HelixSession {
       }
     }
     _pendingRelayRequests.clear();
+    for (final pending in _pendingRelayModelRequests.values) {
+      if (!pending.isCompleted) {
+        pending.completeError(StateError('HELIX session closed'));
+      }
+    }
+    _pendingRelayModelRequests.clear();
+    for (final pending in _pendingRelayModelSelectionRequests.values) {
+      if (!pending.isCompleted) {
+        pending.completeError(StateError('HELIX session closed'));
+      }
+    }
+    _pendingRelayModelSelectionRequests.clear();
     await _events.close();
     await transport.close();
   }

@@ -20,6 +20,25 @@ def _is_module_available(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
 
+def _load_faster_whisper_model(model_name: str, cpu_threads: int):
+    """Import and build faster-whisper inside the worker thread."""
+    from faster_whisper import WhisperModel
+
+    return WhisperModel(
+        model_name,
+        device="cpu",
+        compute_type="int8",
+        cpu_threads=cpu_threads,
+    )
+
+
+def _load_openai_whisper_model(model_name: str):
+    """Import and build openai-whisper inside the worker thread."""
+    import whisper
+
+    return whisper.load_model(model_name)
+
+
 class SpeechToText:
     @staticmethod
     def check_ffmpeg() -> bool:
@@ -107,6 +126,43 @@ class SpeechToText:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
 
+    async def transcribe_pcm16(
+        self,
+        pcm: bytes,
+        sample_rate: int = 16000,
+        language: str = None,
+        *,
+        beam_size: int = 1,
+        low_latency: bool = True,
+    ) -> str:
+        """Transcribe raw 16 kHz mono PCM16 without a temporary WAV file.
+
+        Live Voice already has the audio in memory, so skipping the WAV
+        round-trip removes disk I/O and a full encode/decode pass per turn.
+        """
+        if not pcm:
+            return ""
+        if self.provider != 'whisper_local':
+            raise RuntimeError("Raw PCM transcription requires whisper_local.")
+        if sample_rate != 16000:
+            raise ValueError("Raw PCM transcription expects 16 kHz audio.")
+        model = await self._get_local_model()
+        if self._local_backend == 'faster-whisper':
+            import numpy as np
+
+            audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+            audio *= 1.0 / 32768.0
+            return await asyncio.to_thread(
+                self._transcribe_faster_whisper,
+                model,
+                audio,
+                language,
+                beam_size=beam_size,
+                low_latency=low_latency,
+            )
+        # The openai-whisper backend expects a file; reuse the WAV path.
+        return await self.transcribe(pcm, language=language)
+
     async def warmup(self) -> None:
         if self.provider == 'whisper_local':
             await self._get_local_model()
@@ -119,28 +175,25 @@ class SpeechToText:
             if self._local_model is None:
                 model_name = self.model if self.model != 'whisper-1' else 'base'
                 if self._local_backend == 'faster-whisper':
-                    from faster_whisper import WhisperModel
-
+                    cpu_threads = min(8, os.cpu_count() or 4)
                     logger.info(
                         "STT_MODEL_LOAD_STARTED backend=faster-whisper model=%s "
-                        "device=cpu compute_type=int8",
+                        "device=cpu compute_type=int8 cpu_threads=%d",
                         model_name,
+                        cpu_threads,
                     )
                     self._local_model = await asyncio.to_thread(
-                        WhisperModel,
+                        _load_faster_whisper_model,
                         model_name,
-                        device="cpu",
-                        compute_type="int8",
+                        cpu_threads,
                     )
                 else:
-                    import whisper
-
                     logger.info(
                         "STT_MODEL_LOAD_STARTED backend=openai-whisper model=%s",
                         model_name,
                     )
                     self._local_model = await asyncio.to_thread(
-                        whisper.load_model,
+                        _load_openai_whisper_model,
                         model_name,
                     )
                 logger.info(
@@ -203,8 +256,28 @@ class SpeechToText:
         raise RuntimeError("No speech-to-text provider is available.")
 
     @staticmethod
-    def _transcribe_faster_whisper(model, audio, language: str = None) -> str:
-        options = {"beam_size": 5}
+    def _transcribe_faster_whisper(
+        model,
+        audio,
+        language: str = None,
+        *,
+        beam_size: int = 5,
+        low_latency: bool = False,
+    ) -> str:
+        options = {"beam_size": max(1, int(beam_size))}
+        if low_latency:
+            options.update(
+                {
+                    "best_of": 1,
+                    "temperature": 0.0,
+                    "condition_on_previous_text": False,
+                    "without_timestamps": True,
+                    "word_timestamps": False,
+                    "no_speech_threshold": 0.6,
+                    # VAD already segments utterances before transcription.
+                    "vad_filter": False,
+                }
+            )
         if language:
             options["language"] = language
         segments, _ = model.transcribe(audio, **options)

@@ -1,9 +1,8 @@
 {
   "sourceVersions": {
-    "normal": "0.7.1",
-    "lite": "0.7.1",
-    "mobile": "0.7.1+10",
-    "cli": "0.7.1"
+    "normal": "0.9.2",
+    "mobile": "0.11.0+19",
+    "cli": "0.9.2"
   },
   "modelCatalog": {
     "entries": 49,
@@ -20,42 +19,53 @@
   },
   "publicReleases": {
     "normal": {
-      "tag": "v0.7.1",
-      "published": true,
+      "tag": "v0.9.2",
+      "published": false,
       "prerelease": false,
-      "url": "https://github.com/joelpizza0818-blip/Helix-Assitant/releases/tag/v0.7.1",
+      "url": "https://github.com/joelpizza0818-blip/Helix-Assitant/releases",
       "assetNames": []
     },
-    "lite": {
-      "tag": "lite-v0.7.1",
+    "mobile": {
+      "tag": "mobile-v0.11.0",
+      "published": false,
+      "prerelease": false,
+      "url": "https://github.com/joelpizza0818-blip/Helix-Assitant/releases",
+      "assetNames": []
+    }
+  },
+  "installerReleases": {
+    "linux": {
+      "tag": "desktop-linux-v0.9.0",
+      "version": "0.9.0",
       "published": true,
       "prerelease": false,
-      "url": "https://github.com/joelpizza0818-blip/Helix-Assitant/releases/tag/lite-v0.7.1",
+      "url": "https://github.com/joelpizza0818-blip/helix-installer-downloads/releases/tag/desktop-linux-v0.9.0",
       "assetNames": [
-        "HELIX-Lite-Setup.exe",
-        "HELIX-Lite-Setup.exe.sha256"
+        "BUILD-INFO.txt",
+        "HELIX-0.9.0-amd64.deb",
+        "HELIX-0.9.0-amd64.deb.sha256",
+        "HELIX-0.9.0-x86_64.AppImage",
+        "HELIX-0.9.0-x86_64.AppImage.sha256"
       ]
     },
-    "mobile": {
-      "tag": "mobile-v0.7.1",
+    "macos": {
+      "tag": "desktop-macos-v0.9.0",
+      "version": "0.9.0",
       "published": true,
       "prerelease": false,
-      "url": "https://github.com/joelpizza0818-blip/Helix-Assitant/releases/tag/mobile-v0.7.1",
+      "url": "https://github.com/joelpizza0818-blip/helix-installer-downloads/releases/tag/desktop-macos-v0.9.0",
       "assetNames": [
-        "HELIX-Mobile-arm64-v8a.apk",
-        "HELIX-Mobile-arm64-v8a.apk.sha256",
-        "HELIX-Mobile-armeabi-v7a.apk",
-        "HELIX-Mobile-armeabi-v7a.apk.sha256",
-        "HELIX-Mobile-x86_64.apk",
-        "HELIX-Mobile-x86_64.apk.sha256",
-        "HELIX-Mobile.apk",
-        "HELIX-Mobile.apk.sha256"
+        "BUILD-INFO.txt",
+        "HELIX-0.9.0-arm64.dmg",
+        "HELIX-0.9.0-arm64.dmg.sha256",
+        "HELIX-0.9.0-arm64.zip",
+        "HELIX-0.9.0-arm64.zip.sha256"
       ]
     }
   },
   "npm": {
-    "sourceVersion": "0.7.1",
-    "latestVersion": "0.6.1",
+    "sourceVersion": "0.9.2",
+    "latestVersion": "0.9.0",
     "url": "https://www.npmjs.com/package/helix-assistant-cli"
   }
 }

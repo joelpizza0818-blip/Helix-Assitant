@@ -102,6 +102,51 @@ async def test_delegate_tool_allows_delegation_without_parent_credential():
     assert result.success is True
     assert manager.calls[0][1]["excluded_api_keys"] == []
 
+
+@pytest.mark.asyncio
+async def test_delegate_tool_retries_an_unrequested_cancellation():
+    class RecoveringManager(StubAgentManager):
+        def __init__(self):
+            super().__init__()
+            self.retry_calls = []
+            self.tasks = {}
+
+        async def delegate_task(self, *args, **kwargs):
+            task = asyncio.get_running_loop().create_future()
+            task.set_result({
+                "status": "cancelled",
+                "agent_id": "first-child",
+                "retryable": True,
+                "cancellation_reason": "Runtime cancelled without a request.",
+            })
+            return task
+
+        async def retry_agent(self, agent_id, **kwargs):
+            self.retry_calls.append((agent_id, kwargs))
+            task = asyncio.get_running_loop().create_future()
+            task.set_result({
+                "status": "success",
+                "agent_id": "retry-child",
+                "result": "Completed with a different approach.",
+            })
+            self.tasks["retry-child"] = task
+            return {"agent_id": "retry-child"}
+
+    manager = RecoveringManager()
+    tool = DelegateTaskTool(manager, StubKeyManager(1, {}))
+
+    result = await tool.execute_with_context(
+        {"task": "Check the repository"},
+        parent_id="parent-id",
+        parent_credential=None,
+    )
+
+    assert result.success
+    assert result.output["agent_id"] == "retry-child"
+    assert len(manager.retry_calls) == 1
+    assert manager.retry_calls[0][0] == "first-child"
+
+
 @pytest.mark.asyncio
 async def test_delegate_tool_preserves_mobile_task_correlation_for_child():
     manager = StubAgentManager()
@@ -127,6 +172,11 @@ def test_subagent_tool_registration_uses_the_active_provider_session():
     tool = DelegateTaskTool(manager, key_manager)
 
     assert configure_subagent_delegation(
+        {}, key_manager, registry, tool
+    )
+    assert registry.get_tool(tool.name) is tool
+
+    assert configure_subagent_delegation(
         {"subagents_enabled": True}, key_manager, registry, tool
     )
     assert registry.get_tool(tool.name) is tool
@@ -135,6 +185,94 @@ def test_subagent_tool_registration_uses_the_active_provider_session():
         {"subagents_enabled": False}, key_manager, registry, tool
     )
     assert registry.get_tool(tool.name) is None
+
+
+@pytest.mark.asyncio
+async def test_new_agent_profile_can_set_tools_budget_and_memory():
+    manager = StubAgentManager()
+    tool = DelegateTaskTool(manager, StubKeyManager(1, {"google": [(0, "key")]}))
+    new_profile = {
+        "name": "Release Verifier",
+        "role": "research",
+        "description": "Checks release evidence.",
+        "capabilities": ["research", "verification"],
+        "color": "#a0ca92",
+        "allowed_tools": ["read_active_browser_page"],
+        "max_iterations": 4,
+        "memory_enabled": False,
+    }
+
+    assert tool.validate_params({
+        "task": "Verify this release",
+        "new_agent": new_profile,
+    })
+    schema = tool.get_schema()["parameters"]["properties"]["new_agent"]
+    assert set(schema["required"]) >= {
+        "allowed_tools",
+        "max_iterations",
+        "memory_enabled",
+    }
+
+    result = await tool.execute_with_context(
+        {"task": "Verify this release", "new_agent": new_profile},
+        parent_id="parent-id",
+        parent_credential=None,
+    )
+
+    assert result.success is True
+    assert manager.calls[0][1]["new_profile"] == new_profile
+
+
+def test_new_agent_profile_rejects_invalid_budget_and_memory_flag():
+    tool = DelegateTaskTool(
+        StubAgentManager(),
+        StubKeyManager(1, {"google": [(0, "key")]}),
+    )
+    profile = {
+        "name": "Release Verifier",
+        "role": "research",
+        "description": "Checks release evidence.",
+        "capabilities": ["research"],
+        "color": "#a0ca92",
+        "allowed_tools": [],
+        "max_iterations": True,
+        "memory_enabled": "yes",
+    }
+
+    assert not tool.validate_params({
+        "task": "Verify this release",
+        "new_agent": profile,
+    })
+
+
+def test_new_agent_profile_fills_safe_defaults_and_accepts_profile_alias():
+    tool = DelegateTaskTool(StubAgentManager(), StubKeyManager(1, {"google": [(0, "key")] }))
+    params = {
+        "task": "Inspect the build",
+        "role": "coding",
+        "new_agent": {"name": "Build Inspector"},
+    }
+
+    assert tool.validate_params(params)
+    assert params["new_agent"]["role"] == "coding"
+    assert params["new_agent"]["max_iterations"] == 10
+
+
+@pytest.mark.asyncio
+async def test_delegate_start_error_is_returned_as_actionable_tool_result():
+    class FailingManager(StubAgentManager):
+        async def delegate_task(self, *args, **kwargs):
+            raise ValueError("profile is already an ancestor")
+
+    tool = DelegateTaskTool(FailingManager(), StubKeyManager(1, {"google": [(0, "key")] }))
+    result = await tool.execute_with_context(
+        {"task": "Inspect", "role": "research"},
+        parent_id="parent-id",
+        parent_credential=None,
+    )
+
+    assert result.success is False
+    assert "profile is already an ancestor" in result.error
 
 
 def test_subagent_lifecycle_event_exposes_only_safe_metadata():

@@ -32,13 +32,68 @@ import {
   type InstallationProfile,
 } from './capability-manager'
 import { readCapabilityConfig } from './capability-config'
+import { migrateUserData, resolveHelixStoragePaths } from './storage-paths'
 import {
   isSupportedMediaRequest,
   isSupportedMediaType,
   isTrustedRendererRequest,
 } from './media-permissions'
+import {
+  buildCardUpdateScript,
+  buildComputerCardHtml,
+  buildComputerOverlayHtml,
+  buildCursorUpdateScript as buildComputerCursorUpdateScript,
+  buildFrameUpdateScript,
+  cursorSizeForScale,
+  cursorStateFromDesktopAction,
+  displayForLogicalPoint,
+  isValidPoint,
+  isValidRect,
+  logicalPointFromDesktopCursor,
+  logicalRectFromDesktopHighlight,
+  matchDisplayForScreenBounds,
+  parseCursorPayload,
+  parseDesktopCursorPayload,
+  parseFramePayload,
+  pointToDisplay,
+  rectToDisplay,
+  type Point,
+} from './computer-use-overlay'
+import { executeSandboxScript } from './sandbox-runner'
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
+const checkoutName = isDev
+  ? path.basename(path.resolve(app.getAppPath(), '..', '..'))
+  : null
+const previousUserDataPath = checkoutName
+  ? path.join(app.getPath('appData'), `@helix-desktop-dev-${checkoutName}`)
+  : app.getPath('userData')
+const storagePaths = resolveHelixStoragePaths(
+  app.getPath('desktop'),
+  process.env.HELIX_STORAGE_DIR,
+)
+process.env.HELIX_STORAGE_DIR = storagePaths.root
+process.env.TEMP = storagePaths.temp
+process.env.TMP = storagePaths.temp
+process.env.TMPDIR = storagePaths.temp
+process.env.HF_HOME = path.join(storagePaths.cache, 'huggingface')
+process.env.HUGGINGFACE_HUB_CACHE = path.join(storagePaths.cache, 'huggingface', 'hub')
+process.env.TORCH_HOME = path.join(storagePaths.cache, 'torch')
+process.env.XDG_CACHE_HOME = storagePaths.cache
+for (const directory of [
+  storagePaths.root,
+  storagePaths.cache,
+  path.join(storagePaths.cache, 'electron'),
+  storagePaths.logs,
+  storagePaths.temp,
+]) {
+  fs.mkdirSync(directory, { recursive: true })
+}
+if (!migrateUserData(previousUserDataPath, storagePaths.appData)) {
+  fs.mkdirSync(storagePaths.appData, { recursive: true })
+}
+app.setPath('userData', storagePaths.appData)
+app.setPath('cache', path.join(storagePaths.cache, 'electron'))
 const rendererPort = Number(process.env.HELIX_RENDERER_PORT || 5173)
 const RENDERER_URL = isDev
   ? `http://127.0.0.1:${rendererPort}`
@@ -47,20 +102,32 @@ const DEFAULT_WS_PORT = parseInt(process.env.AGENT_WS_PORT || '8765', 10)
 const UPDATE_POLICY_URL = 'https://zqjktbpymrfjmggjmbfp.supabase.co/functions/v1/installer-updates/policy.json'
 let wsPort = DEFAULT_WS_PORT
 
-if (isDev) {
-  const checkoutName = path.basename(path.resolve(app.getAppPath(), '..', '..'))
-  app.setPath(
-    'userData',
-    path.join(app.getPath('appData'), `@helix-desktop-dev-${checkoutName}`)
-  )
-}
-
-const APP_ICON_PATH = path.join(__dirname, '../assets/icon.ico')
+const APP_ICON_PATH = path.join(
+  __dirname,
+  process.platform === 'win32' ? '../assets/icon.ico' : '../assets/icon.png',
+)
+const SMOKE_TEST = process.env.HELIX_SMOKE_TEST === '1'
 
 let floatingWindow: BrowserWindow | null = null
 let toolboxWindow: BrowserWindow | null = null
 let confirmationWindow: BrowserWindow | null = null
 let agentsWindow: BrowserWindow | null = null
+let orchestrationWindow: BrowserWindow | null = null
+let desktopControlIndicatorWindow: BrowserWindow | null = null
+let codePreviewWindow: BrowserWindow | null = null
+let computerRuntimeOverlayWindows: BrowserWindow[] = []
+let computerRuntimeCardWindow: BrowserWindow | null = null
+let computerRuntimeOverlayReady = false
+let computerRuntimeCardReady = false
+let computerRuntimeCursor: ReturnType<typeof parseCursorPayload> = null
+let computerRuntimeCursorState = 'idle'
+let computerRuntimeFrame: ReturnType<typeof parseFramePayload> = null
+let computerRuntimeCardText = 'ESC para salir'
+// Durante una sesión de Computer Use las ventanas de HELIX se ocultan para que
+// solo se vea el escritorio real y el overlay naranja. Se guarda qué ventanas
+// estaban visibles para restaurarlas al detener la sesión.
+let computerUseUiHidden = false
+let computerUseVisibleWindows: BrowserWindow[] = []
 let trayManager: TrayManager | null = null
 let pythonManager: PythonManager | null = null
 let ipcBridge: IPCBridge | null = null
@@ -74,6 +141,432 @@ let isQuitting = false
 let shutdownComplete = false
 let adminAuthenticated = false
 let pendingOAuthCallback: string | null = null
+let emergencyStopShortcut = 'Control+Shift+Escape'
+let emergencyStopShortcutAvailable = false
+let activeDesktopTaskId: string | null = null
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => {
+    switch (character) {
+      case '&': return '&amp;'
+      case '<': return '&lt;'
+      case '>': return '&gt;'
+      case '"': return '&quot;'
+      case "'": return '&#39;'
+      default: return character
+    }
+  })
+}
+
+function setDesktopControlIndicator(active: boolean): void {
+  if (!active) {
+    if (desktopControlIndicatorWindow && !desktopControlIndicatorWindow.isDestroyed()) {
+      desktopControlIndicatorWindow.close()
+    }
+    desktopControlIndicatorWindow = null
+    return
+  }
+
+  if (desktopControlIndicatorWindow && !desktopControlIndicatorWindow.isDestroyed()) {
+    return
+  }
+
+  const { workArea } = screen.getPrimaryDisplay()
+  const width = 340
+  const height = 48
+  const indicator = new BrowserWindow({
+    width,
+    height,
+    x: workArea.x + workArea.width - width - 18,
+    y: workArea.y + workArea.height - height - 18,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    focusable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+  desktopControlIndicatorWindow = indicator
+  indicator.setVisibleOnAllWorkspaces(true)
+  indicator.setAlwaysOnTop(true, 'floating')
+  indicator.setIgnoreMouseEvents(true)
+  indicator.on('closed', () => {
+    if (desktopControlIndicatorWindow === indicator) {
+      desktopControlIndicatorWindow = null
+    }
+  })
+
+  const html = `<!doctype html><meta charset="utf-8"><style>
+    *{box-sizing:border-box}body{margin:0;font:13px Segoe UI, sans-serif;color:#fff}
+    .banner{height:48px;display:flex;align-items:center;gap:10px;padding:0 14px;
+      border:1px solid #ee6018;border-radius:8px;background:rgba(29,26,24,.97);
+      box-shadow:0 4px 18px rgba(0,0,0,.38)}
+    .dot{width:9px;height:9px;border-radius:50%;background:#ee6018;
+      box-shadow:0 0 8px #ee6018;flex:none}
+    .text{font-weight:600}.hint{margin-left:auto;color:#eee;font-size:11px}
+  </style><div class="banner"><span class="dot"></span>
+    <span class="text">HELIX controla el escritorio</span>
+    <span class="hint">${emergencyStopShortcutAvailable
+      ? `Detener: ${escapeHtml(emergencyStopShortcut)}`
+      : 'Atajo de emergencia no disponible'}</span></div>`
+  void indicator.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
+    .then(() => indicator.showInactive())
+    .catch((error: unknown) => {
+      console.error('[Main] Could not display desktop-control indicator:', error)
+      if (desktopControlIndicatorWindow === indicator) {
+        desktopControlIndicatorWindow = null
+      }
+      if (!indicator.isDestroyed()) indicator.close()
+    })
+}
+
+function ensureComputerRuntimeOverlay(): void {
+  if (computerRuntimeOverlayWindows.length > 0) return
+  const displays = screen.getAllDisplays()
+  for (const display of displays) {
+    const overlay = new BrowserWindow({
+      x: display.bounds.x,
+      y: display.bounds.y,
+      width: Math.max(1, display.bounds.width),
+      height: Math.max(1, display.bounds.height),
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      focusable: false,
+      skipTaskbar: true,
+      hasShadow: false,
+      alwaysOnTop: true,
+      enableLargerThanScreen: true,
+      show: false,
+      title: 'HELIX Computer Use overlay',
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        backgroundThrottling: false,
+      },
+    })
+    overlay.setAlwaysOnTop(true, 'screen-saver')
+    overlay.setIgnoreMouseEvents(true)
+    overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+    overlay.setMenuBarVisibility(false)
+    overlay.on('closed', () => {
+      computerRuntimeOverlayWindows = computerRuntimeOverlayWindows.filter(
+        (window) => window !== overlay,
+      )
+      computerRuntimeOverlayReady = false
+    })
+    void overlay
+      .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildComputerOverlayHtml())}`)
+      .then(() => {
+        if (overlay.isDestroyed()) return
+        applyComputerRuntimeStateToDisplay(display, overlay)
+        overlay.showInactive()
+      })
+      .catch((error: unknown) => {
+        console.error('[Main] Could not load Computer Use overlay:', error)
+        if (!overlay.isDestroyed()) overlay.close()
+      })
+    computerRuntimeOverlayWindows.push(overlay)
+  }
+  computerRuntimeOverlayReady = true
+}
+
+function applyComputerRuntimeStateToDisplay(
+  display: Electron.Display,
+  overlay: BrowserWindow,
+): void {
+  if (overlay.isDestroyed() || !computerRuntimeOverlayReady) return
+  const cursor = computerRuntimeCursor
+  const script: string[] = []
+  if (cursor) {
+    const globalPoint: Point | null = cursor.logical ?? null
+    if (globalPoint && isValidPoint(globalPoint)) {
+      const local = pointToDisplay(globalPoint, display)
+      const inside = local.x >= -20 && local.y >= -20
+        && local.x <= display.bounds.width + 20
+        && local.y <= display.bounds.height + 20
+      if (inside) {
+        script.push(buildComputerCursorUpdateScript(
+          local,
+          cursor.released ? 'release' : computerRuntimeCursorState,
+          cursorSizeForScale(display.scaleFactor),
+        ))
+      } else {
+        script.push('if (window.__helixComputerOverlay) window.__helixComputerOverlay.hideCursor();')
+      }
+    }
+  } else {
+    script.push('if (window.__helixComputerOverlay) window.__helixComputerOverlay.hideCursor();')
+  }
+  const frame = computerRuntimeFrame
+  if (frame?.visible && frame.logical && isValidRect(frame.logical)) {
+    const localFrame = rectToDisplay(frame.logical, display)
+    script.push(buildFrameUpdateScript(localFrame, frame.warning ?? ''))
+  } else {
+    script.push(buildFrameUpdateScript(null, ''))
+  }
+  void overlay.webContents.executeJavaScript(script.join('\n'), true).catch(() => undefined)
+  if (!overlay.isVisible()) overlay.showInactive()
+}
+
+function applyComputerRuntimeState(): void {
+  if (!computerRuntimeOverlayReady) return
+  const windows = screen.getAllDisplays()
+  computerRuntimeOverlayWindows.forEach((overlay, index) => {
+    const display = windows[index]
+    if (display) applyComputerRuntimeStateToDisplay(display, overlay)
+  })
+}
+
+/**
+ * El primer evento puede llegar antes de que `loadURL` resuelva y el DOM del
+ * overlay exista. Reaplicar el estado tras la carga evita que el primer cursor
+ * o frame se pinte en el vacío y que la interfaz parezca no aparecer.
+ */
+function scheduleComputerRuntimeOverlayPaint(): void {
+  setTimeout(() => applyComputerRuntimeState(), 80)
+  setTimeout(() => applyComputerRuntimeState(), 250)
+}
+
+function ensureComputerRuntimeCard(display?: Electron.Display): void {
+  const target = display ?? screen.getPrimaryDisplay()
+  const work = target.workArea
+  const width = 210
+  const height = 40
+  if (!computerRuntimeCardWindow || computerRuntimeCardWindow.isDestroyed()) {
+    const card = new BrowserWindow({
+      x: work.x + Math.max(0, work.width - width - 18),
+      y: work.y + 18,
+      width,
+      height,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      focusable: false,
+      skipTaskbar: true,
+      hasShadow: false,
+      alwaysOnTop: true,
+      show: false,
+      title: 'HELIX Computer Use controls',
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        backgroundThrottling: false,
+      },
+    })
+    card.setAlwaysOnTop(true, 'screen-saver')
+    card.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+    card.setIgnoreMouseEvents(false)
+    card.webContents.on('will-navigate', (event, url) => {
+      if (!url.startsWith('helix-computer-runtime:exit')) return
+      event.preventDefault()
+      ipcBridge?.sendComputerRuntimeCommand('COMPUTER_RUNTIME_STOP', {
+        reason: 'Botón Salir del overlay',
+      })
+      hideComputerRuntimeOverlay()
+    })
+    card.on('closed', () => {
+      if (computerRuntimeCardWindow === card) {
+        computerRuntimeCardWindow = null
+        computerRuntimeCardReady = false
+      }
+    })
+    void card
+      .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildComputerCardHtml())}`)
+      .then(() => {
+        if (card.isDestroyed()) return
+        computerRuntimeCardReady = true
+        void card.webContents
+          .executeJavaScript(buildCardUpdateScript(true, computerRuntimeCardText), true)
+          .catch(() => undefined)
+        card.showInactive()
+      })
+      .catch((error: unknown) => {
+        console.error('[Main] Could not load Computer Use card:', error)
+        if (!card.isDestroyed()) card.close()
+      })
+    computerRuntimeCardWindow = card
+  } else if (computerRuntimeCardReady) {
+    void computerRuntimeCardWindow.webContents
+      .executeJavaScript(buildCardUpdateScript(true, computerRuntimeCardText), true)
+      .catch(() => undefined)
+    computerRuntimeCardWindow.showInactive()
+  }
+}
+
+function hideComputerRuntimeOverlay(): void {
+  for (const overlay of computerRuntimeOverlayWindows) {
+    if (!overlay.isDestroyed()) overlay.close()
+  }
+  computerRuntimeOverlayWindows = []
+  computerRuntimeOverlayReady = false
+  if (computerRuntimeCardWindow && !computerRuntimeCardWindow.isDestroyed()) {
+    computerRuntimeCardWindow.close()
+  }
+  computerRuntimeCardWindow = null
+  computerRuntimeCardReady = false
+  computerRuntimeCursor = null
+  computerRuntimeCursorState = 'idle'
+  computerRuntimeFrame = null
+}
+
+function hideHelixUiForComputerUse(): void {
+  if (computerUseUiHidden) return
+  const candidates = [
+    floatingWindow,
+    toolboxWindow,
+    confirmationWindow,
+    agentsWindow,
+    orchestrationWindow,
+    desktopControlIndicatorWindow,
+    codePreviewWindow,
+  ]
+  computerUseVisibleWindows = candidates.filter(
+    (window): window is BrowserWindow =>
+      Boolean(window && !window.isDestroyed() && window.isVisible()),
+  )
+  for (const window of computerUseVisibleWindows) window.hide()
+  computerUseUiHidden = true
+}
+
+function restoreHelixUiAfterComputerUse(): void {
+  computerUseUiHidden = false
+  for (const window of computerUseVisibleWindows) {
+    if (window && !window.isDestroyed()) window.show()
+  }
+  computerUseVisibleWindows = []
+}
+
+/**
+ * Compatibilidad con los eventos `DESKTOP_CURSOR` que el loop ReAct todavía
+ * publica para los backends de escritorio. El overlay nuevo consume coordenadas
+ * lógicas globales, así que convertimos el cursor y el resaltado normalizados
+ * antes de alimentar el mismo estado que el Computer Use Runtime.
+ */
+function handleDesktopCursorEvent(payload: Record<string, unknown>): void {
+  const legacy = parseDesktopCursorPayload(payload)
+  if (!legacy) return
+  const display = matchDisplayForScreenBounds(screen.getAllDisplays(), legacy.screenBounds)
+    ?? screen.getPrimaryDisplay()
+  const state = cursorStateFromDesktopAction(legacy.action, legacy.clicked)
+  computerRuntimeCursor = legacy.cursor.visible
+    ? {
+        logical: logicalPointFromDesktopCursor(legacy, display),
+        state,
+        display_id: String(display.id),
+      }
+    : null
+  computerRuntimeCursorState = legacy.cursor.visible ? state : 'idle'
+  computerRuntimeFrame = legacy.highlight?.visible
+    ? {
+        visible: true,
+        logical: logicalRectFromDesktopHighlight(legacy, display),
+        display_id: String(display.id),
+        warning: '',
+      }
+    : null
+  ensureComputerRuntimeOverlay()
+  applyComputerRuntimeState()
+}
+
+function handleComputerRuntimeEvent(payload: Record<string, unknown>): void {
+  const kind = typeof payload.kind === 'string' ? payload.kind : ''
+  const body = payload.payload && typeof payload.payload === 'object'
+    ? payload.payload as Record<string, unknown>
+    : {}
+  if (kind === 'cursor') {
+    const parsed = parseCursorPayload(body)
+    if (parsed?.logical) {
+      computerRuntimeCursor = parsed
+      ensureComputerRuntimeOverlay()
+      applyComputerRuntimeState()
+      scheduleComputerRuntimeOverlayPaint()
+    }
+    return
+  }
+  if (kind === 'pulse') {
+    const animation = typeof body.animation === 'string' ? body.animation : ''
+    computerRuntimeCursorState = animation || 'idle'
+    applyComputerRuntimeState()
+    return
+  }
+  if (kind === 'target') {
+    computerRuntimeCursorState = 'target'
+    applyComputerRuntimeState()
+    return
+  }
+  if (kind === 'frame') {
+    computerRuntimeFrame = parseFramePayload(body)
+    ensureComputerRuntimeOverlay()
+    applyComputerRuntimeState()
+    scheduleComputerRuntimeOverlayPaint()
+    return
+  }
+  if (kind === 'card') {
+    if (body.visible === true) {
+      computerRuntimeCardText = typeof body.text === 'string'
+        ? body.text
+        : 'ESC para salir'
+      ensureComputerRuntimeCard()
+    } else if (computerRuntimeCardWindow && !computerRuntimeCardWindow.isDestroyed()) {
+      computerRuntimeCardWindow.close()
+      computerRuntimeCardWindow = null
+      computerRuntimeCardReady = false
+    }
+    return
+  }
+  if (kind === 'warning') {
+    const reason = typeof body.reason === 'string' ? body.reason.slice(0, 80) : ''
+    if (reason) {
+      computerRuntimeCardText = reason
+      if (!computerRuntimeCardWindow || computerRuntimeCardWindow.isDestroyed()) {
+        ensureComputerRuntimeCard()
+      } else if (computerRuntimeCardReady) {
+        void computerRuntimeCardWindow.webContents
+          .executeJavaScript(buildCardUpdateScript(true, computerRuntimeCardText), true)
+          .catch(() => undefined)
+        computerRuntimeCardWindow.showInactive()
+      }
+    }
+    return
+  }
+  if (kind === 'state' || kind === 'status') {
+    if (kind === 'status') {
+      if (body.event === 'started') {
+        hideHelixUiForComputerUse()
+      } else if (body.event === 'stopped') {
+        hideComputerRuntimeOverlay()
+        restoreHelixUiAfterComputerUse()
+      }
+      // 'cancelled' cancela solo la acción en curso: la sesión sigue activa.
+    }
+    return
+  }
+  if (kind === 'action_result') {
+    const status = typeof body.status === 'string' ? body.status : ''
+    if (status === 'cancelled') computerRuntimeCursorState = 'cancel'
+    applyComputerRuntimeState()
+  }
+}
 
 const MAX_LOG_BUFFER_LINES = 2000
 const recentLogBuffer: string[] = []
@@ -413,18 +906,36 @@ function createFloatingWindow(): BrowserWindow {
   return win
 }
 
-function resizeFloatingWindow(mode: 'full' | 'suppressed'): void {
+function resizeFloatingWindow(
+  mode: 'full' | 'suppressed' | 'voice' | 'voice-suppressed',
+): void {
   if (!floatingWindow || floatingWindow.isDestroyed()) return
 
   const bounds = floatingWindow.getBounds()
-  const nextWidth = mode === 'suppressed' ? 620 : 420
-  const nextHeight = mode === 'suppressed' ? 76 : 640
+  const nextWidth =
+    mode === 'suppressed'
+      ? 620
+      : mode === 'voice'
+        ? 920
+        : mode === 'voice-suppressed'
+          ? 300
+          : 420
+  const nextHeight =
+    mode === 'suppressed'
+      ? 76
+      : mode === 'voice'
+        ? 720
+        : mode === 'voice-suppressed'
+          ? 300
+          : 640
   const center = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
   const display = screen.getDisplayNearestPoint(center)
   const area = display.workArea
-  const x = Math.max(area.x, Math.min(Math.round(center.x - nextWidth / 2), area.x + area.width - nextWidth))
-  const y = Math.max(area.y, Math.min(Math.round(center.y - nextHeight / 2), area.y + area.height - nextHeight))
-  floatingWindow.setBounds({ x, y, width: nextWidth, height: nextHeight }, true)
+  const width = Math.min(nextWidth, area.width)
+  const height = Math.min(nextHeight, area.height)
+  const x = Math.max(area.x, Math.min(Math.round(center.x - width / 2), area.x + area.width - width))
+  const y = Math.max(area.y, Math.min(Math.round(center.y - height / 2), area.y + area.height - height))
+  floatingWindow.setBounds({ x, y, width, height }, true)
 }
 
 function createToolboxWindow(): BrowserWindow {
@@ -459,6 +970,40 @@ function createToolboxWindow(): BrowserWindow {
   })
 
   return win
+}
+
+function openCodePreviewWindow(html: string, title?: string): void {
+  const area = screen.getPrimaryDisplay().workArea
+  if (!codePreviewWindow || codePreviewWindow.isDestroyed()) {
+    const width = Math.min(1280, Math.floor(area.width * 0.88))
+    const height = Math.min(880, Math.floor(area.height * 0.88))
+    codePreviewWindow = new BrowserWindow({
+      width,
+      height,
+      x: area.x + Math.floor((area.width - width) / 2),
+      y: area.y + Math.floor((area.height - height) / 2),
+      title: title || 'HELIX - Visual Code Preview',
+      icon: APP_ICON_PATH,
+      autoHideMenuBar: true,
+      backgroundColor: '#0f172a',
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    })
+    const preview = codePreviewWindow
+    preview.on('closed', () => {
+      if (codePreviewWindow === preview) {
+        codePreviewWindow = null
+      }
+    })
+  }
+  const encodedHtml = Buffer.from(html, 'utf-8').toString('base64')
+  void codePreviewWindow.loadURL(`data:text/html;charset=utf-8;base64,${encodedHtml}`)
+  if (codePreviewWindow.isMinimized()) codePreviewWindow.restore()
+  codePreviewWindow.show()
+  codePreviewWindow.focus()
 }
 
 function createConfirmationWindow(): BrowserWindow {
@@ -543,9 +1088,13 @@ async function startPythonAgent(): Promise<void> {
   console.log(`[Main] Desktop app root: ${app.getAppPath()}`)
   console.log(`[Main] Found Python agent at: ${agentDir}`)
 
+  // PyInstaller appends .exe on Windows; Linux and macOS binaries have no
+  // extension. Both layouts are accepted so older packages keep working.
   const packagedAgentCandidates = [
     path.join(process.resourcesPath, 'agent-runtime', 'helix-agent', 'helix-agent.exe'),
-    path.join(process.resourcesPath, 'agent-runtime', 'helix-agent.exe')
+    path.join(process.resourcesPath, 'agent-runtime', 'helix-agent', 'helix-agent'),
+    path.join(process.resourcesPath, 'agent-runtime', 'helix-agent.exe'),
+    path.join(process.resourcesPath, 'agent-runtime', 'helix-agent')
   ]
   const packagedAgent = !isDev
     ? packagedAgentCandidates.find((candidate) => fs.existsSync(candidate))
@@ -583,6 +1132,7 @@ async function startPythonAgent(): Promise<void> {
 
 
 function showToolboxWindow(): void {
+  if (computerUseUiHidden) return
   if (!toolboxWindow || toolboxWindow.isDestroyed()) {
     toolboxWindow = createToolboxWindow()
     ipcBridge?.setToolboxWindow(toolboxWindow)
@@ -593,6 +1143,7 @@ function showToolboxWindow(): void {
 }
 
 function showAgentsWindow(): void {
+  if (computerUseUiHidden) return
   if (!agentsWindow || agentsWindow.isDestroyed()) {
     agentsWindow = createAgentsWindow()
     ipcBridge?.setAgentsWindow(agentsWindow)
@@ -602,7 +1153,126 @@ function showAgentsWindow(): void {
   agentsWindow.focus()
 }
 
+function createOrchestrationWindow(): BrowserWindow {
+  const anchor = floatingWindow && !floatingWindow.isDestroyed()
+    ? floatingWindow.getBounds()
+    : null
+  const fallback = screen.getPrimaryDisplay().workArea
+  const area = anchor
+    ? screen.getDisplayNearestPoint({ x: anchor.x, y: anchor.y }).workArea
+    : fallback
+  const width = Math.min(360, area.width)
+  const height = Math.min(380, area.height)
+  let x = anchor ? anchor.x - width - 12 : area.x + 16
+  const y = anchor ? anchor.y + Math.max(0, anchor.height - height) : area.y + 16
+  if (x < area.x) {
+    x = anchor ? anchor.x + anchor.width + 12 : area.x
+  }
+  x = Math.max(area.x, Math.min(x, area.x + area.width - width))
+  const boundedY = Math.max(area.y, Math.min(y, area.y + area.height - height))
+
+  const win = new BrowserWindow({
+    width,
+    height,
+    x,
+    y: boundedY,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    show: false,
+    backgroundColor: '#00000000',
+    icon: APP_ICON_PATH,
+    title: 'HELIX Orchestration Graph',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  })
+  loadWithRetry(win, `${RENDERER_URL}#orchestration`)
+  win.on('closed', () => {
+    if (orchestrationWindow === win) orchestrationWindow = null
+    ipcBridge?.setOrchestrationWindow(null)
+  })
+  return win
+}
+
+const activeOrchestrationAgents = new Set<string>()
+let orchestrationAutoOpened = false
+let orchestrationAutoCloseTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearOrchestrationAutoCloseTimer(): void {
+  if (orchestrationAutoCloseTimer !== null) {
+    clearTimeout(orchestrationAutoCloseTimer)
+    orchestrationAutoCloseTimer = null
+  }
+}
+
+function scheduleOrchestrationAutoClose(): void {
+  if (!orchestrationAutoOpened || activeOrchestrationAgents.size > 0) return
+  clearOrchestrationAutoCloseTimer()
+  orchestrationAutoCloseTimer = setTimeout(() => {
+    orchestrationAutoCloseTimer = null
+    if (orchestrationAutoOpened && activeOrchestrationAgents.size === 0) {
+      orchestrationAutoOpened = false
+      closeOrchestrationWindow()
+    }
+  }, 1200)
+}
+
+function closeOrchestrationWindow(): void {
+  clearOrchestrationAutoCloseTimer()
+  orchestrationAutoOpened = false
+  if (orchestrationWindow && !orchestrationWindow.isDestroyed()) {
+    const windowToClose = orchestrationWindow
+    orchestrationWindow = null
+    windowToClose.destroy()
+  }
+}
+
+function showOrchestrationWindow(options: { focus?: boolean; autoOpened?: boolean } = {}): void {
+  if (computerUseUiHidden) return
+  clearOrchestrationAutoCloseTimer()
+  const wasVisible = Boolean(
+    orchestrationWindow && !orchestrationWindow.isDestroyed() && orchestrationWindow.isVisible()
+  )
+  if (options.autoOpened) {
+    if (!wasVisible) {
+      orchestrationAutoOpened = true
+    }
+  } else {
+    orchestrationAutoOpened = false
+  }
+  if (!orchestrationWindow || orchestrationWindow.isDestroyed()) {
+    orchestrationWindow = createOrchestrationWindow()
+    ipcBridge?.setOrchestrationWindow(orchestrationWindow)
+  }
+  if (orchestrationWindow.isMinimized()) orchestrationWindow.restore()
+  if (options.focus) {
+    orchestrationWindow.show()
+    orchestrationWindow.focus()
+  } else {
+    orchestrationWindow.showInactive()
+  }
+}
+
+function toggleOrchestrationWindow(): void {
+  if (
+    orchestrationWindow
+    && !orchestrationWindow.isDestroyed()
+    && orchestrationWindow.isVisible()
+  ) {
+    closeOrchestrationWindow()
+    return
+  }
+  showOrchestrationWindow({ focus: true })
+}
+
 function showFloatingWindow(): void {
+  if (computerUseUiHidden) return
   if (!floatingWindow || floatingWindow.isDestroyed()) {
     floatingWindow = createFloatingWindow()
     ipcBridge?.setMainWindow(floatingWindow)
@@ -618,6 +1288,63 @@ function setupIPC(): void {
   ipcBridge = new IPCBridge()
   ipcBridge.onSettingsApplied(applyDesktopSettings)
   ipcBridge.onAgentEvent((message) => {
+    if (message.type === 'computer_runtime') {
+      handleComputerRuntimeEvent(message.payload as Record<string, unknown>)
+    }
+    if (message.type === 'desktop_cursor') {
+      handleDesktopCursorEvent(message.payload as Record<string, unknown>)
+    }
+    if (message.type === 'desktop_control_status') {
+      // Computer Use ahora controla el escritorio real mediante el runtime;
+      // no se abre ningún preview ni se captura una ventana aislada.
+      const active = message.payload.active === true
+      if (active) {
+        setDesktopControlIndicator(true)
+      } else if (
+        !message.payload.task_id
+        || message.payload.task_id === activeDesktopTaskId
+      ) {
+        setDesktopControlIndicator(false)
+      }
+    }
+    if (
+      message.type === 'task_update'
+      && typeof message.payload.id === 'string'
+      && ['completed', 'failed', 'cancelled'].includes(String(message.payload.status))
+    ) {
+      if (message.payload.id === activeDesktopTaskId) {
+        activeDesktopTaskId = null
+        setDesktopControlIndicator(false)
+      }
+      if (orchestrationAutoOpened) {
+        activeOrchestrationAgents.clear()
+        scheduleOrchestrationAutoClose()
+      }
+    }
+    if (message.type === 'agent_update') {
+      const eventType = String(message.payload.event_type ?? '')
+      const agentId = typeof message.payload.agent_id === 'string'
+        ? message.payload.agent_id
+        : (typeof message.payload.id === 'string' ? message.payload.id : '')
+      const status = String(message.payload.status ?? '').toLowerCase()
+      if (
+        eventType === 'SUBAGENT_SPAWNED'
+        || eventType === 'AGENT_STARTED'
+        || (eventType === 'SUBAGENT_STATUS_CHANGED' && status === 'running')
+        || eventType === 'AGENT_GROUP_CREATED'
+      ) {
+        if (agentId) activeOrchestrationAgents.add(agentId)
+        showOrchestrationWindow({ autoOpened: true })
+      } else if (
+        eventType === 'AGENT_COMPLETED'
+        || eventType === 'AGENT_FAILED'
+        || eventType === 'AGENT_CANCELLED'
+        || (eventType === 'SUBAGENT_STATUS_CHANGED' && ['completed', 'failed', 'cancelled', 'idle', 'stopped'].includes(status))
+      ) {
+        if (agentId) activeOrchestrationAgents.delete(agentId)
+        scheduleOrchestrationAutoClose()
+      }
+    }
     if (
       message.type === 'agent_update'
       && typeof message.payload.promotion === 'string'
@@ -697,37 +1424,76 @@ function setupIPC(): void {
         : await dialog.showMessageBox(options)
       return result.response === 1
     },
-    receiveMobileText: async (deviceId, _deviceName, text) => {
+    receiveMobileText: async (deviceId, _deviceName, payload) => {
       if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
-      if (!ipcBridge.sendMobileUserText(deviceId, text)) {
+      if (!ipcBridge.sendMobileUserText(
+        deviceId,
+        payload.text,
+        payload.conversation_history,
+        payload.mobile_shell_command === true,
+      )) {
         throw new Error('HELIX Desktop agent is not connected.')
       }
       return true
+    },
+    receiveMobileDesktopControl: (deviceId, type, payload) => {
+      if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
+      return ipcBridge.sendMobileDesktopControl(deviceId, type, payload)
     },
     getMobileSkillSuggestions: async () => {
       if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
       return ipcBridge.getMobileSkillSuggestions()
     },
+    getMobileModels: async () => {
+      if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
+      return ipcBridge.getMobileKeylessModels()
+    },
+    selectMobileModel: async (modelId, providerId) => {
+      if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
+      await ipcBridge.selectMobileKeylessModel(modelId, providerId)
+    },
     receiveMobileConfirmation: async (deviceId, requestId, approved) => {
       if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
       return ipcBridge.sendMobileConfirmation(deviceId, requestId, approved)
+    },
+    receiveMobileQuestionAnswer: async (deviceId, requestId, key, text) => {
+      if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
+      return ipcBridge.sendMobileQuestionAnswer(deviceId, requestId, key, text)
     },
     queryMobileSubagent: async (action, payload) => {
       if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
       return ipcBridge.queryMobileSubagent(action, payload)
     },
-  }, {
-    encrypt: (value) => {
-      if (!safeStorage.isEncryptionAvailable()) {
-        throw new Error('Secure operating-system storage is unavailable for the mobile relay credential.')
-      }
-      return safeStorage.encryptString(value).toString('base64')
+    receiveMobileVoice: (deviceId, voiceType, payload) => {
+      if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
+      return ipcBridge.sendMobileVoiceMessage(deviceId, voiceType, payload)
     },
-    decrypt: (value) => {
-      if (!safeStorage.isEncryptionAvailable()) {
+  }, {
+    encrypt: async (value) => {
+      const isAvailable = typeof safeStorage.isAsyncEncryptionAvailable === 'function'
+        ? await safeStorage.isAsyncEncryptionAvailable()
+        : safeStorage.isEncryptionAvailable()
+      if (!isAvailable) {
         throw new Error('Secure operating-system storage is unavailable for the mobile relay credential.')
       }
-      return safeStorage.decryptString(Buffer.from(value, 'base64'))
+      const encrypted = typeof safeStorage.encryptStringAsync === 'function'
+        ? await safeStorage.encryptStringAsync(value)
+        : safeStorage.encryptString(value)
+      return encrypted.toString('base64')
+    },
+    decrypt: async (value) => {
+      const isAvailable = typeof safeStorage.isAsyncEncryptionAvailable === 'function'
+        ? await safeStorage.isAsyncEncryptionAvailable()
+        : safeStorage.isEncryptionAvailable()
+      if (!isAvailable) {
+        throw new Error('Secure operating-system storage is unavailable for the mobile relay credential.')
+      }
+      const buffer = Buffer.from(value, 'base64')
+      if (typeof safeStorage.decryptStringAsync === 'function') {
+        const decrypted = await safeStorage.decryptStringAsync(buffer)
+        return typeof decrypted === 'string' ? decrypted : decrypted.result
+      }
+      return safeStorage.decryptString(buffer)
     },
   })
 
@@ -933,6 +1699,33 @@ function setupIPC(): void {
     await clipboardHistory?.restore(id)
   })
 
+  ipcMain.handle('helix:open-code-preview', async (_event, payload: { html: string; title?: string }) => {
+    if (!payload || typeof payload.html !== 'string') {
+      return { success: false, error: 'HTML inválido o ausente' }
+    }
+    try {
+      openCodePreviewWindow(payload.html, payload.title)
+      return { success: true }
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  ipcMain.handle('helix:run-sandbox-code', async (_event, payload: { language: string; code: string; timeoutMs?: number }) => {
+    if (!payload || typeof payload.code !== 'string' || typeof payload.language !== 'string') {
+      return {
+        exitCode: -1,
+        stdout: '',
+        stderr: 'Parámetros inválidos para ejecución en sandbox',
+        durationMs: 0,
+        language: payload?.language || 'unknown',
+        timedOut: false,
+        error: 'Invalid payload',
+      }
+    }
+    return executeSandboxScript(payload)
+  })
+
   ipcMain.handle('helix:ensure-ollama', async () => {
     // 1. Check if Ollama REST API is already reachable
     try {
@@ -1013,8 +1806,8 @@ function setupIPC(): void {
           // retry
         }
       }
-    } catch (err: any) {
-      console.warn('[Main] Silent Ollama install skipped:', err?.message)
+    } catch (err: unknown) {
+      console.warn('[Main] Silent Ollama install skipped:', err instanceof Error ? err.message : err)
     }
 
     return { ok: false, status: 'not_installed' }
@@ -1166,6 +1959,7 @@ function applyDesktopSettings(settings: Record<string, unknown>): void {
   const summon = settings.global_summon_shortcut
   if (typeof summon === 'string' && summon.trim()) {
     globalShortcut.register(summon, () => {
+      if (computerUseUiHidden) return
       if (!floatingWindow || floatingWindow.isDestroyed()) return
       if (floatingWindow.isMinimized()) floatingWindow.restore()
       floatingWindow.show()
@@ -1175,7 +1969,19 @@ function applyDesktopSettings(settings: Record<string, unknown>): void {
 
   const emergency = settings.emergency_stop_shortcut
   if (typeof emergency === 'string' && emergency.trim()) {
-    globalShortcut.register(emergency, () => ipcBridge?.sendEmergencyStop())
+    emergencyStopShortcut = emergency
+    emergencyStopShortcutAvailable = globalShortcut.register(
+      emergency,
+      () => ipcBridge?.sendEmergencyStop(),
+    )
+    if (!emergencyStopShortcutAvailable) {
+      console.error(
+        `[Main] Emergency stop shortcut could not be registered: ${emergency}`,
+      )
+    }
+  } else {
+    emergencyStopShortcutAvailable = false
+    console.error('[Main] Emergency stop shortcut is not configured.')
   }
 }
 
@@ -1225,8 +2031,17 @@ app.whenReady().then(async () => {
     app.setAppUserModelId('com.helix.agent')
   }
 
-  // Disable default menu
-  Menu.setApplicationMenu(null)
+  // macOS needs an application menu for standard shortcuts (Cmd+Q, Cmd+C,
+  // Cmd+V). Other platforms keep the frameless, menu-less experience.
+  if (process.platform === 'darwin') {
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { role: 'appMenu' },
+      { role: 'editMenu' },
+      { role: 'windowMenu' },
+    ]))
+  } else {
+    Menu.setApplicationMenu(null)
+  }
   setupAutoUpdater()
 
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
@@ -1305,11 +2120,12 @@ app.whenReady().then(async () => {
     onProgress: (progress) => sendToDesktopWindows('helix:capability-download-progress', progress),
   })
   await capabilityManager.load()
-  try {
-    await capabilityManager.refreshCatalog()
-  } catch (error) {
+  // The cached manifest from load() is enough to create the windows. Refreshing the
+  // signed catalog performs an HTTPS request that can take seconds; keep it in the
+  // background so startup is not blocked while still reporting failures.
+  void capabilityManager.refreshCatalog().catch((error: unknown) => {
     console.error('[Capabilities] Could not refresh the signed capability catalog:', error)
-  }
+  })
 
   // Create windows
   floatingWindow = createFloatingWindow()
@@ -1320,11 +2136,34 @@ app.whenReady().then(async () => {
   if (startupOAuthUrl) handleOAuthCallbackUrl(startupOAuthUrl)
   setupIPC()
 
-  // Create tray
+  // Live Voice expands the always-on-top floating window instead of spawning a
+  // second renderer. One window means one microphone owner and no cross-window
+  // voice event routing.
+  ipcMain.handle(
+    'helix:set-live-voice-mode',
+    (_event, enabled: unknown, suppressed: unknown = false) => {
+      if (typeof enabled !== 'boolean' || typeof suppressed !== 'boolean') {
+        return false
+      }
+      resizeFloatingWindow(
+        enabled ? (suppressed ? 'voice-suppressed' : 'voice') : 'full',
+      )
+      return true
+    },
+  )
+
+  // Create tray. Linux desktops without an AppIndicator host can reject tray
+  // creation; HELIX must keep running because the overlay is the main surface.
   const iconPath = path.join(__dirname, '../assets/tray-icon.png')
   trayManager = new TrayManager()
-  trayManager.create(iconPath)
-  trayManager.setOnLeftClick(() => {
+  try {
+    trayManager.create(iconPath)
+  } catch (error) {
+    console.warn('[Main] System tray is unavailable on this desktop:', error)
+    trayManager = null
+  }
+  trayManager?.setOnLeftClick(() => {
+    if (computerUseUiHidden) return
     if (!floatingWindow) return
     if (floatingWindow.isVisible()) {
       floatingWindow.hide()
@@ -1339,7 +2178,7 @@ app.whenReady().then(async () => {
     return Menu.buildFromTemplate([
       {
         label: 'Open HELIX',
-        click: () => { floatingWindow?.show(); floatingWindow?.focus() }
+        click: () => { showFloatingWindow() }
       },
       {
         label: 'Toolbox',
@@ -1348,7 +2187,7 @@ app.whenReady().then(async () => {
       {
         label: 'Task Manager',
         click: () => {
-          floatingWindow?.show()
+          showFloatingWindow()
           floatingWindow?.webContents.send('helix:show-tasks')
         }
       },
@@ -1359,7 +2198,7 @@ app.whenReady().then(async () => {
       { type: 'separator' },
       {
         label: 'Settings',
-        click: () => { toolboxWindow?.show(); toolboxWindow?.focus() }
+        click: () => { showToolboxWindow() }
       },
       { type: 'separator' },
       {
@@ -1371,25 +2210,35 @@ app.whenReady().then(async () => {
     ])
   }
 
-  trayManager.setContextMenu(buildContextMenu())
+  trayManager?.setContextMenu(buildContextMenu())
 
   // Start the local browser bridge before the agent so browser control can use
   // the paired extension instead of launching a second browser.
   await startBrowserExtensionBridge()
   await startPythonAgent()
 
+  if (SMOKE_TEST) {
+    console.log('[Main] HELIX_SMOKE_TEST=1: bundled agent reached WebSocket readiness')
+    await pythonManager?.stop()
+    app.exit(0)
+    return
+  }
+
   // Connect WebSocket only after the Python agent reports readiness.
   connectWebSocket()
 
   // The persisted startup preference controls whether the overlay is shown;
   // the tray remains available even when HELIX starts minimized.
-  trayManager.updateStatus('idle')
+  trayManager?.updateStatus('idle')
 }).catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : String(error)
   console.error('[Main] HELIX failed to start:', error)
+  if (SMOKE_TEST) {
+    app.exit(1)
+    return
+  }
   dialog.showErrorBox(
     'HELIX could not start its agent',
-    `${message}\n\nCheck services/agent/requirements.txt and the Python environment, then start HELIX again.`
+    'No se pudo iniciar el agente de HELIX. Comprueba que la instalación esté completa y vuelve a intentarlo. Si el problema continúa, revisa los registros de diagnóstico.'
   )
   app.quit()
 })
@@ -1406,13 +2255,19 @@ app.on('before-quit', (event) => {
     toolboxWindow?.removeAllListeners('close')
     confirmationWindow?.removeAllListeners('close')
     agentsWindow?.removeAllListeners('close')
+    orchestrationWindow?.removeAllListeners('close')
     if (floatingWindow && !floatingWindow.isDestroyed()) floatingWindow.destroy()
     if (toolboxWindow && !toolboxWindow.isDestroyed()) toolboxWindow.destroy()
     if (confirmationWindow && !confirmationWindow.isDestroyed()) confirmationWindow.destroy()
     if (agentsWindow && !agentsWindow.isDestroyed()) agentsWindow.destroy()
+    if (orchestrationWindow && !orchestrationWindow.isDestroyed()) orchestrationWindow.destroy()
+    ipcBridge?.sendComputerRuntimeCommand('COMPUTER_RUNTIME_STOP', {
+      reason: 'HELIX se está cerrando',
+    })
+    hideComputerRuntimeOverlay()
     trayManager?.destroy()
     mobileRelayClient?.close()
-    ipcBridge?.close()
+    await ipcBridge?.close()
     clipboardHistory?.stop()
     await browserExtensionBridge?.close()
     await pythonManager?.stop()
@@ -1439,13 +2294,26 @@ ipcMain.on('helix:open-agent-panel', () => {
   showAgentsWindow()
 })
 
+ipcMain.on('helix:toggle-orchestration-graph', () => {
+  toggleOrchestrationWindow()
+})
+
+ipcMain.on('helix:close-orchestration-graph', () => {
+  closeOrchestrationWindow()
+})
+
 ipcMain.on('helix:quit', () => {
   app.quit()
 })
 
 // Handle IPC for opening external URLs safely
 ipcMain.on('helix:open-external', (_event, url: string) => {
-  if (url.startsWith('https://') || url.startsWith('http://')) {
+  if (
+    url.startsWith('https://')
+    || url.startsWith('http://')
+    || url === 'chrome://inspect/#remote-debugging'
+    || url === 'edge://inspect/#remote-debugging'
+  ) {
     shell.openExternal(url)
   }
 })
@@ -1453,7 +2321,7 @@ ipcMain.on('helix:open-external', (_event, url: string) => {
 export { floatingWindow, toolboxWindow, agentsWindow, ipcBridge }
 
 
-process.on('uncaughtException', (error: any) => {
+process.on('uncaughtException', (error) => {
   if (error?.message?.includes('Object has been destroyed')) {
     console.warn('[Main] Suppressed destroyed window access:', error.message)
     return

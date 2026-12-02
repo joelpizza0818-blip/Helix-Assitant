@@ -45,10 +45,15 @@ operator's Cloudflare account.
   create a pending request. Desktop must approve the request.
 - Approval issues a unique mobile token; only its digest is stored. Desktop
   can list and revoke each device.
-- Mobile can send `USER_TEXT` and a narrowly validated
-  `CONFIRMATION_RESPONSE` for a pending request. Desktop events are limited to
-  agent messages, status, task updates, permission requests/resolutions, and
-  errors. The relay is not an execution engine or a replacement for Desktop
+- Mobile messages use per-type allowlists for `USER_TEXT`,
+  `CONFIRMATION_RESPONSE`, `SKILLS_REQUEST`, `MODELS_REQUEST`,
+  `MODEL_SELECTION_REQUEST`, `SUBAGENT_QUERY`, `BROWSER_LIVE_CONTROL` and
+  `VOICE_MESSAGE`. Model responses contain only available keyless model IDs,
+  provider names, display names and cost tiers. A selection request can only
+  update the default model/provider after Desktop validates that pair against
+  its available keyless catalog. Desktop events are likewise validated and
+  limited to supported chat, status, skill, model, subagent, browser and voice
+  responses. The relay is not an execution engine or a replacement for Desktop
   authorization.
 - WebSockets use Durable Object hibernation. Secrets are sent only in
   Authorization headers over HTTPS/WSS; no tokens are placed in URLs.

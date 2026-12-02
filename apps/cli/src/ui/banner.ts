@@ -50,27 +50,27 @@ export function getStatusBar(options: BannerStatusOptions): string {
   return `  ${conn}${sep}${mic}${sep}${model}${tasks}`;
 }
 
-export function renderHeader(options: BannerStatusOptions, clearScreen: boolean = false): void {
+const ANSI_SEQUENCE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+
+function visibleWidth(line: string): number {
+  return line.replace(ANSI_SEQUENCE, '').length;
+}
+
+export function renderHeader(_options: BannerStatusOptions, clearScreen: boolean = false): void {
   if (clearScreen) {
     process.stdout.write('\x1bc');
   }
   const width = process.stdout.columns || 80;
-  const logo = getAsciiLogo(width);
-  const tagline = 'Persistent AI Desktop Agent';
-  const tagPad = Math.max(0, Math.floor((width - tagline.length - 8) / 2));
-  const subtitle = ' '.repeat(tagPad) + chalk.gray('╶───') + ' ' + chalk.hex('#FF9F1C')(tagline) + ' ' + chalk.gray('───╴');
-  const statusBar = getStatusBar(options);
-  const thinLine = chalk.gray('─'.repeat(width));
-  console.log('');
+  const rows = process.stdout.rows || 24;
+  const logoLines = getAsciiLogo(0).split('\n');
+  const logoWidth = Math.max(...logoLines.map(visibleWidth));
+  const leftPad = Math.max(0, Math.floor((width - logoWidth) / 2));
+  const logo = logoLines.map((line) => `${' '.repeat(leftPad)}${line}`).join('\n');
+  const groupHeight = logoLines.length + 3;
+  const topPad = Math.max(0, Math.floor((rows - groupHeight) * 0.35));
+
+  for (let row = 0; row < topPad; row++) console.log('');
   console.log(logo);
-  console.log('');
-  console.log(subtitle);
-  console.log('');
-  console.log(thinLine);
-  console.log(statusBar);
-  console.log(thinLine);
-  console.log(`  ${chalk.hex('#FF8C00')('@skill')} ${chalk.gray('Skills')}  ${chalk.gray('│')}  ${chalk.cyan('#mcp')} ${chalk.gray('Herramientas')}  ${chalk.gray('│')}  ${chalk.magenta('/help')} ${chalk.gray('Comandos')}`);
-  console.log(thinLine);
   console.log('');
 }
 

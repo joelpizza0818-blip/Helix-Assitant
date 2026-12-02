@@ -35,3 +35,4 @@ async def test_browser_page_tool_reports_missing_snapshot():
 
     assert result.success is False
     assert "No recent browser page" in result.error
+    assert "browser_control has not supplied a fresh snapshot" in result.error

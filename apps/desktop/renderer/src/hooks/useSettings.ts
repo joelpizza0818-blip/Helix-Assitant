@@ -10,8 +10,10 @@ const DEFAULT_SETTINGS: HelixSettings = {
   wake_word_threshold: 0.5,
   voice_tts_provider: 'edge_tts',
   voice_tts_voice: 'en-US-AndrewMultilingualNeural',
+  voice_stt_mode: 'accuracy',
   voice_response_enabled: true,
   vad_threshold: 250,
+  voice_live_silence_ms: 1000,
   mcp_servers: [],
   camera_enabled: true,
   camera_device_index: 0,
@@ -36,6 +38,8 @@ const DEFAULT_SETTINGS: HelixSettings = {
   block_elevated_execution: true,
   browser_engine: 'chromium',
   browser_channel: 'chrome',
+  browser_target: 'main',
+  browser_cdp_endpoint: 'http://127.0.0.1:9222',
   browser_headless: false,
   search_provider: 'google',
   research_depth: 2,
@@ -66,9 +70,12 @@ const DEFAULT_SETTINGS: HelixSettings = {
   embedding_model: 'text-embedding-3-small',
   memory_similarity_threshold: 0.75,
   execution_memory_ttl: '30_days',
+  developer_mode_enabled: false,
   sound_effects_enabled: true,
   success_sound_preset: 'helix_chime',
   error_sound_preset: 'low_buzz',
+  tool_routing_mode: 'v2',
+  tool_routing_shadow_enabled: true,
 }
 
 interface UseSettingsReturn {

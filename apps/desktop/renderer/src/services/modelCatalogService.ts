@@ -8,6 +8,7 @@
 declare const window: {
   helix?: {
     sendMessage?: (type: string, payload?: unknown) => Promise<unknown>
+    requestAgent?: (type: string, payload?: unknown) => Promise<unknown>
     getModelCatalog?: () => Promise<ModelCatalog>
     ensureOllama?: () => Promise<void>
   }
@@ -73,6 +74,15 @@ export interface OllamaStatus {
   models: { name: string; size_gb: number; modified_at: string }[]
   install_hint?: string
   active_pulls: string[]
+  pulls?: {
+    model: string
+    status: string
+    percent: number
+    completed: number
+    total: number
+    done: boolean
+    error?: string | null
+  }[]
 }
 
 export interface PullResult {
@@ -225,7 +235,7 @@ const STATIC_CATALOG: ModelCatalog = {
 
 async function sendIpc<T>(type: string, payload?: unknown): Promise<T | null> {
   try {
-    const send = window.helix?.sendMessage
+    const send = window.helix?.requestAgent
     if (!send) return null
     const result = await send(type, payload)
     return result as T

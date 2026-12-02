@@ -6,7 +6,6 @@
   "workspaces": [
     "apps/cli",
     "apps/desktop",
-    "apps/desktop-tauri",
     "apps/landing",
     "server",
     "services/relay-worker"
@@ -15,14 +14,12 @@
     "dev": "npm run dev --workspaces",
     "dev:desktop": "node scripts/dev-desktop.mjs",
     "dev:desktop-electron": "node scripts/dev-desktop.mjs",
-    "dev:desktop-tauri": "npm run tauri --workspace=@helix/desktop-tauri -- dev",
     "dev:landing": "npm run dev --workspace=@helix/landing",
     "dev:server": "npm run dev --workspace=@helix/server",
     "build": "npm run build --workspaces",
     "build:cli": "npm run build --workspace=helix-assistant-cli",
     "build:desktop": "npm run build --workspace=@helix/desktop",
-    "build:desktop-tauri": "npm run build:agent-runtime && npm run tauri --workspace=@helix/desktop-tauri -- build",
-    "build:agent-runtime": "powershell -ExecutionPolicy Bypass -File scripts/build-agent-runtime.ps1",
+    "build:agent-runtime": "node scripts/build-agent-runtime.mjs",
     "stage:windows-installer": "node scripts/stage-windows-installer.mjs",
     "build:windows": "npm run build:agent-runtime && npm run build:desktop && npm run stage:windows-installer && npm run build:landing",
     "build:landing": "npm run build --workspace=@helix/landing",
@@ -39,5 +36,9 @@
     "test:agent": "python -m pytest services/agent/tests/ -v",
     "test:docker": "docker run --rm -v \"%cd%/services/agent:/app/services/agent\" -v \"%cd%/config:/app/config\" -e DISPLAY=:99 helix-test-linux sh -c \"Xvfb :99 -screen 0 1024x768x24 -ac & sleep 1 && python -m pytest services/agent/tests/ -v --tb=short\"",
     "test:k6": "k6 run tests/k6/landing-load-test.js"
+  },
+  "overrides": {
+    "tar": "8.0.5",
+    "ws": "^8.23.1"
   }
 }

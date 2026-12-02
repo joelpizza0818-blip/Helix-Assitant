@@ -12,6 +12,7 @@ from services.agent.ai.capability_registry import CapabilityRegistry
 from services.agent.ai.google_provider import GoogleProvider
 from services.agent.ai.key_manager import KeyManager
 from services.agent.ai.openai_provider import OpenAIProvider
+from services.agent.ai.openrouter_provider import OpenRouterProvider
 from services.agent.ai.custom_provider import OpenAICompatibleProvider
 from services.agent.ai.provider_registry import ProviderRegistry
 from services.agent.ai.base_provider import AgentError, KeyHealth
@@ -60,6 +61,52 @@ def test_legacy_headless_setting_is_migrated_to_visible_browser(request_handler)
     settings = request_handler.get_settings()
 
     assert settings["browser_headless"] is False
+
+
+def test_legacy_isolated_browser_target_migrates_to_main(request_handler):
+    request_handler.settings_path.write_text(
+        json.dumps({"browser_target": "isolated"}),
+        encoding="utf-8",
+    )
+
+    settings = request_handler.get_settings()
+
+    assert settings["browser_target"] == "main"
+    assert "_browser_target_migrated" not in settings
+    assert desktop_bridge_module.os.environ["HELIX_BROWSER_CONTROL_MODE"] == "extension"
+
+
+def test_browser_target_defaults_to_main(request_handler):
+    settings = request_handler.get_settings()
+
+    assert settings["browser_target"] == "main"
+    assert desktop_bridge_module.os.environ["HELIX_BROWSER_CONTROL_MODE"] == "extension"
+
+
+def test_migrated_browser_target_preserves_explicit_isolated_choice(request_handler):
+    request_handler.settings_path.write_text(
+        json.dumps({
+            "browser_target": "isolated",
+            "_browser_target_migrated": True,
+        }),
+        encoding="utf-8",
+    )
+
+    settings = request_handler.get_settings()
+
+    assert settings["browser_target"] == "isolated"
+    assert desktop_bridge_module.os.environ["HELIX_BROWSER_CONTROL_MODE"] == "playwright"
+
+
+def test_developer_mode_is_disabled_by_default_and_requires_a_boolean(request_handler):
+    settings = request_handler.get_settings()
+
+    assert settings["developer_mode_enabled"] is False
+    with pytest.raises(ValueError, match="developer_mode_enabled must be a boolean"):
+        request_handler._apply_runtime_settings({
+            **settings,
+            "developer_mode_enabled": "enabled",
+        })
 
 
 @pytest.mark.asyncio
@@ -121,6 +168,49 @@ def test_runtime_settings_apply_approval_ceiling_to_permission_manager(
     })
 
     assert request_handler.permission_manager.auto_approve_up_to.name == "MODIFY"
+
+
+def test_runtime_settings_use_canonical_permissions_mode_when_aliases_differ(
+    request_handler,
+):
+    from services.agent.security.permission_manager import PermissionManager
+
+    request_handler.permission_manager = PermissionManager()
+    request_handler._apply_runtime_settings({
+        **request_handler.get_settings(),
+        "permissions_mode": "ALLOW_ALL",
+        "permission_mode": "SMART_APPROVAL",
+    })
+
+    assert request_handler.permission_manager.mode.value == "ALLOW_ALL"
+
+
+def test_get_settings_syncs_stale_legacy_permission_mode(request_handler):
+    request_handler.settings_path.write_text(
+        json.dumps({
+            "permissions_mode": "ALLOW_ALL",
+            "permission_mode": "SMART_APPROVAL",
+        }),
+        encoding="utf-8",
+    )
+
+    settings = request_handler.get_settings()
+
+    assert settings["permissions_mode"] == "ALLOW_ALL"
+    assert settings["permission_mode"] == "ALLOW_ALL"
+
+
+@pytest.mark.asyncio
+async def test_saving_allow_all_syncs_legacy_permission_mode(request_handler):
+    saved = await request_handler._save_settings({
+        "permissions_mode": "ALLOW_ALL",
+    })
+
+    assert saved["permissions_mode"] == "ALLOW_ALL"
+    assert saved["permission_mode"] == "ALLOW_ALL"
+    persisted = json.loads(request_handler.settings_path.read_text(encoding="utf-8"))
+    assert persisted["permissions_mode"] == "ALLOW_ALL"
+    assert persisted["permission_mode"] == "ALLOW_ALL"
 
 
 def test_runtime_settings_reject_invalid_approval_ceiling(request_handler):
@@ -223,6 +313,15 @@ def test_cross_provider_failover_migrates_old_default(request_handler):
     assert settings["_cross_provider_failover_migrated"] is True
 
 
+def test_legacy_live_silence_default_migrates_to_one_second(request_handler):
+    request_handler.settings_path.write_text(
+        json.dumps({"voice_live_silence_ms": 650}),
+        encoding="utf-8",
+    )
+
+    assert request_handler.get_settings()["voice_live_silence_ms"] == 1000
+
+
 @pytest.mark.asyncio
 async def test_complex_workflow_setting_is_opt_in_and_updates_runtime(request_handler):
     runtime = SimpleNamespace(complex_workflows_enabled=False)
@@ -238,6 +337,20 @@ async def test_complex_workflow_setting_is_opt_in_and_updates_runtime(request_ha
     assert json.loads(request_handler.settings_path.read_text(encoding="utf-8"))[
         "complex_workflows_enabled"
     ] is True
+
+
+@pytest.mark.asyncio
+async def test_saving_explicit_isolated_browser_target_persists_migration_marker(
+    request_handler,
+):
+    saved = await request_handler._save_settings({"browser_target": "isolated"})
+
+    assert saved["browser_target"] == "isolated"
+    assert "_browser_target_migrated" not in saved
+    persisted = json.loads(request_handler.settings_path.read_text(encoding="utf-8"))
+    assert persisted["browser_target"] == "isolated"
+    assert persisted["_browser_target_migrated"] is True
+    assert request_handler.get_settings()["browser_target"] == "isolated"
 
 
 @pytest.mark.asyncio
@@ -491,8 +604,14 @@ async def test_custom_skill_can_be_created_listed_and_deleted(request_handler):
 
 
 @pytest.mark.asyncio
-async def test_browser_page_update_is_available_to_agent_tools(request_handler):
+async def test_browser_page_update_is_available_to_agent_tools(request_handler, monkeypatch):
     clear_current_page()
+    monkeypatch.setattr(browser_control_module, "_active_extension_session_id", "42")
+    monkeypatch.setattr(
+        browser_control_module,
+        "_active_extension_session_url",
+        "https://example.com/previous",
+    )
     page = {
         "title": "Search results",
         "url": "https://example.com/search",
@@ -508,6 +627,7 @@ async def test_browser_page_update_is_available_to_agent_tools(request_handler):
     })
 
     assert get_current_page() == page
+    assert browser_control_module._active_extension_session_url == page["url"]
     await request_handler.dispatch({
         "type": "BROWSER_PAGE_CLEAR",
         "payload": {},
@@ -608,6 +728,49 @@ async def test_validated_key_is_saved_for_model_routing(request_handler, monkeyp
         and model["capabilities"]["tool_calling"]
         for model in models["payload"]
     )
+
+@pytest.mark.asyncio
+async def test_unvalidated_key_is_still_saved_for_model_routing(request_handler, monkeypatch):
+    provider = OpenRouterProvider()
+    request_handler.provider_registry.register_provider(provider)
+
+    async def validate_key(_api_key):
+        return KeyHealth.UNAVAILABLE
+
+    monkeypatch.setattr(provider, "validate_key", validate_key)
+    response = await request_handler.dispatch({
+        "type": "VALIDATE_KEY",
+        "request_id": "save-openrouter-key-transient-failure",
+        "payload": {"provider": "openrouter", "slot": 1, "key": "saved-despite-outage"},
+    })
+
+    assert response["payload"] == "unavailable"
+    assert request_handler.key_manager.get_key("openrouter", 0) == "saved-despite-outage"
+    assert request_handler.key_manager.is_provider_configured("openrouter")
+    assert request_handler.key_manager.get_available_keys("openrouter") == [
+        (0, "saved-despite-outage")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_rejected_key_is_saved_but_excluded_from_the_pool(request_handler, monkeypatch):
+    provider = OpenRouterProvider()
+    request_handler.provider_registry.register_provider(provider)
+
+    async def validate_key(_api_key):
+        return KeyHealth.AUTH_ERROR
+
+    monkeypatch.setattr(provider, "validate_key", validate_key)
+    response = await request_handler.dispatch({
+        "type": "VALIDATE_KEY",
+        "request_id": "save-openrouter-key-rejected",
+        "payload": {"provider": "openrouter", "slot": 1, "key": "rejected-key"},
+    })
+
+    assert response["payload"] == "auth_error"
+    assert request_handler.key_manager.get_key("openrouter", 0) == "rejected-key"
+    assert request_handler.key_manager.get_available_keys("openrouter") == []
+
 
 @pytest.mark.asyncio
 async def test_validated_key_supports_slots_beyond_three(request_handler, monkeypatch):
@@ -728,7 +891,13 @@ async def test_settings_are_saved_and_loaded(request_handler):
     saved = await request_handler.dispatch({
         "type": "SAVE_SETTINGS",
         "request_id": "save-1",
-        "payload": {"settings": {"wake_word": "computer"}},
+        "payload": {
+            "settings": {
+                "wake_word": "computer",
+                "voice_stt_mode": "speed",
+                "voice_live_silence_ms": 1000,
+            }
+        },
     })
     loaded = await request_handler.dispatch({
         "type": "GET_SETTINGS",
@@ -739,7 +908,18 @@ async def test_settings_are_saved_and_loaded(request_handler):
     assert saved["payload"]["wake_word"] == "computer"
     assert saved["payload"]["voice_enabled"] is True
     assert saved["payload"]["gesture_window_sequence_enabled"] is True
+    assert saved["payload"]["voice_stt_mode"] == "speed"
+    assert saved["payload"]["voice_live_silence_ms"] == 1000
     assert loaded["payload"] == saved["payload"]
+
+
+@pytest.mark.asyncio
+async def test_live_voice_settings_reject_invalid_profile_and_pause(request_handler):
+    with pytest.raises(ValueError, match="voice_stt_mode must be"):
+        await request_handler._save_settings({"voice_stt_mode": ["speed"]})
+
+    with pytest.raises(ValueError, match="voice_live_silence_ms must be"):
+        await request_handler._save_settings({"voice_live_silence_ms": 100})
 
 
 @pytest.mark.asyncio
@@ -1045,6 +1225,88 @@ async def test_mobile_user_text_preserves_verified_device_context(request_handle
         "input_source": "mobile",
         "source_device_id": device_id,
     })]
+
+
+@pytest.mark.asyncio
+async def test_mobile_shell_request_preserves_history_and_shell_intent(request_handler):
+    events = []
+
+    async def capture(event_name, payload):
+        events.append((event_name, payload))
+
+    await request_handler.task_manager.event_bus.subscribe("USER_TEXT", capture)
+    device_id = "abcdefghijklmnopqrstuvwxyz123456"
+    await request_handler.dispatch({
+        "type": "USER_TEXT",
+        "payload": {
+            "text": "Execute this exact shell command",
+            "conversation_id": f"mobile_{device_id}",
+            "conversation_history": [
+                {"role": "user", "content": "Earlier request"},
+                {"role": "assistant", "content": "Earlier result"},
+            ],
+            "input_source": "mobile",
+            "source_device_id": device_id,
+            "mobile_shell_command": True,
+        },
+    })
+
+    assert events == [("USER_TEXT", {
+        "text": "Execute this exact shell command",
+        "conversation_id": f"mobile_{device_id}",
+        "conversation_history": [
+            {"role": "user", "content": "Earlier request"},
+            {"role": "assistant", "content": "Earlier result"},
+        ],
+        "input_source": "mobile",
+        "source_device_id": device_id,
+        "mobile_shell_command": True,
+    })]
+
+
+@pytest.mark.asyncio
+async def test_mobile_shell_intent_cannot_be_set_by_non_mobile_request(request_handler):
+    with pytest.raises(ValueError, match="Mobile shell command metadata is invalid"):
+        await request_handler.dispatch({
+            "type": "USER_TEXT",
+            "payload": {
+                "text": "Run a command",
+                "conversation_id": "conversation-1",
+                "conversation_history": [],
+                "mobile_shell_command": True,
+            },
+        })
+
+
+@pytest.mark.asyncio
+async def test_mobile_question_answers_keep_authenticated_device_identity(request_handler):
+    import asyncio
+
+    received = []
+    received_event = asyncio.Event()
+
+    async def capture(event_name, payload):
+        received.append((event_name, payload))
+        received_event.set()
+
+    await request_handler.task_manager.event_bus.subscribe(
+        "USER_QUESTION_ANSWER",
+        capture,
+    )
+    device_id = "abcdefghijklmnopqrstuvwxyz123456"
+    payload = {
+        "request_id": "7d1c9a50-cc15-4f4a-9ddb-0afc61fd9b83",
+        "key": "b",
+        "text": "Selected answer",
+        "answered_by": "mobile",
+        "conversation_id": f"mobile_{device_id}",
+        "source_device_id": device_id,
+    }
+
+    await request_handler._dispatch_event("USER_QUESTION_ANSWER", payload)
+    await asyncio.wait_for(received_event.wait(), timeout=1)
+
+    assert received == [("USER_QUESTION_ANSWER", payload)]
 
 
 @pytest.mark.asyncio

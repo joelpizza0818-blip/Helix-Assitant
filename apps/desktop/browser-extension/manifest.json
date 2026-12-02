@@ -1,13 +1,15 @@
 {
   "manifest_version": 3,
   "name": "HELIX Desktop Companion",
-  "version": "1.2.0",
+  "version": "1.2.2",
   "description": "Control selected HELIX browser tabs with the local desktop agent.",
   "permissions": [
     "alarms",
     "debugger",
+    "scripting",
     "storage",
-    "tabs"
+    "tabs",
+    "webNavigation"
   ],
   "host_permissions": [
     "<all_urls>",

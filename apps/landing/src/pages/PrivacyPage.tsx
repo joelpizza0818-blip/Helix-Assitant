@@ -49,7 +49,7 @@ export const PrivacyPage: React.FC = () => {
             <section className="privacy-section">
               <h2>1. Local-First Architecture and Design Philosophy</h2>
               <p>
-                HELIX provides Windows desktop shells built with Electron and Tauri, backed by a local Python agent.
+                HELIX provides a Windows desktop shell built with Electron, backed by a local Python agent.
               </p>
               <p>
                 Agent processing is local, but prompts, images, audio, account, licensing, or update requests may be sent to services selected by the app or configured by you. Data handling depends on those services.
@@ -98,7 +98,7 @@ export const PrivacyPage: React.FC = () => {
                 HELIX exposes supported desktop tools through local permission and confirmation checks:
               </p>
               <ul>
-                <li><strong>Action-specific controls:</strong> Shell-command execution requires confirmation in the local policy engine; requirements vary by tool and action. These checks do not replace operating-system permissions.</li>
+                <li><strong>Action-specific controls:</strong> Tool actions follow the configured approval mode; the explicit Allow All mode disables confirmation prompts. These checks do not replace operating-system permissions.</li>
                 <li><strong>Logs:</strong> Application logs are not a guaranteed complete audit trail. Review logs for sensitive information before sharing them.</li>
               </ul>
             </section>

@@ -151,3 +151,28 @@
   color: var(--color-ash);
   text-decoration: line-through;
 }
+
+.task-status-summary__actions {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.task-status-summary__actions button {
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 5px 12px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.task-status-summary__resume {
+  color: var(--color-canvas);
+  background: var(--color-acid-lime);
+}
+
+.task-status-summary__decline {
+  color: var(--color-paper);
+  background: transparent;
+}

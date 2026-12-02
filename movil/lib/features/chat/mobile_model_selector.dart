@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-enum ModelTier { free, local, cloud }
+enum ModelTier { free, local, cloud, keyless }
 
 class MobileModelInfo {
   final String id;
@@ -208,6 +208,8 @@ const List<MobileModelInfo> kMobileModelCatalog = [
 Future<MobileModelInfo?> showMobileModelSelector(
   BuildContext context, {
   required String currentModelId,
+  List<MobileModelInfo> keylessModels = const [],
+  bool keylessOnly = false,
 }) =>
     showModalBottomSheet<MobileModelInfo>(
       context: context,
@@ -216,13 +218,23 @@ Future<MobileModelInfo?> showMobileModelSelector(
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => _ModelSelectorSheet(currentModelId: currentModelId),
+      builder: (ctx) => _ModelSelectorSheet(
+        currentModelId: currentModelId,
+        keylessModels: keylessModels,
+        keylessOnly: keylessOnly,
+      ),
     );
 
 class _ModelSelectorSheet extends StatelessWidget {
   final String currentModelId;
+  final List<MobileModelInfo> keylessModels;
+  final bool keylessOnly;
 
-  const _ModelSelectorSheet({required this.currentModelId});
+  const _ModelSelectorSheet({
+    required this.currentModelId,
+    required this.keylessModels,
+    required this.keylessOnly,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -282,26 +294,45 @@ class _ModelSelectorSheet extends StatelessWidget {
               Expanded(
                 child: ListView(
                   children: [
-                    _buildSectionHeader(
-                      icon: Icons.bolt_rounded,
-                      iconColor: const Color(0xFF77D89A),
-                      title: 'Open Weight Cloud (0-Cost · OpenRouter)',
-                    ),
-                    ...freeModels.map((m) => _buildModelTile(context, m)),
-                    const SizedBox(height: 12),
-                    _buildSectionHeader(
-                      icon: Icons.computer_rounded,
-                      iconColor: const Color(0xFF64B4F6),
-                      title: 'Modelos Locales (Tu PC · Ollama)',
-                    ),
-                    ...localModels.map((m) => _buildModelTile(context, m)),
-                    const SizedBox(height: 12),
-                    _buildSectionHeader(
-                      icon: Icons.cloud_queue_rounded,
-                      iconColor: const Color(0xFFFF914D),
-                      title: 'Modelos Nube Pro (Tu API Key · BYOK)',
-                    ),
-                    ...cloudModels.map((m) => _buildModelTile(context, m)),
+                    if (keylessModels.isNotEmpty) ...[
+                      _buildSectionHeader(
+                        icon: Icons.key_off_rounded,
+                        iconColor: const Color(0xFFB79CFF),
+                        title: 'Proveedores sin API key (Desktop)',
+                      ),
+                      ...keylessModels.map((m) => _buildModelTile(context, m)),
+                      const SizedBox(height: 12),
+                    ],
+                    if (keylessOnly && keylessModels.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 20),
+                        child: Text(
+                          'No hay modelos keyless disponibles en el Desktop conectado.',
+                          style: TextStyle(color: Color(0xFF8E8E93)),
+                        ),
+                      ),
+                    if (!keylessOnly) ...[
+                      _buildSectionHeader(
+                        icon: Icons.bolt_rounded,
+                        iconColor: const Color(0xFF77D89A),
+                        title: 'Open Weight Cloud (0-Cost · OpenRouter)',
+                      ),
+                      ...freeModels.map((m) => _buildModelTile(context, m)),
+                      const SizedBox(height: 12),
+                      _buildSectionHeader(
+                        icon: Icons.computer_rounded,
+                        iconColor: const Color(0xFF64B4F6),
+                        title: 'Modelos Locales (Tu PC · Ollama)',
+                      ),
+                      ...localModels.map((m) => _buildModelTile(context, m)),
+                      const SizedBox(height: 12),
+                      _buildSectionHeader(
+                        icon: Icons.cloud_queue_rounded,
+                        iconColor: const Color(0xFFFF914D),
+                        title: 'Modelos Nube Pro (Tu API Key · BYOK)',
+                      ),
+                      ...cloudModels.map((m) => _buildModelTile(context, m)),
+                    ],
                   ],
                 ),
               ),
@@ -354,67 +385,71 @@ class _ModelSelectorSheet extends StatelessWidget {
         badgeBg = const Color(0x22FF914D);
         badgeText = const Color(0xFFFF914D);
         break;
+      case ModelTier.keyless:
+        badgeBg = const Color(0x22B79CFF);
+        badgeText = const Color(0xFFB79CFF);
+        break;
     }
 
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       decoration: BoxDecoration(
-        color: isSelected
-            ? const Color(0xFF24201D)
-            : const Color(0xFF1C1C1E),
+        color: isSelected ? const Color(0xFF24201D) : const Color(0xFF1C1C1E),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: isSelected
-              ? const Color(0xFFEE6018)
-              : const Color(0xFF2C2C2E),
+          color: isSelected ? const Color(0xFFEE6018) : const Color(0xFF2C2C2E),
           width: isSelected ? 1.4 : 1.0,
         ),
       ),
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-        title: Row(
-          children: [
-            Text(
-              model.name,
-              style: TextStyle(
-                color: isSelected ? const Color(0xFFFF914D) : Colors.white,
-                fontSize: 14,
-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: badgeBg,
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                model.badge,
+      child: Material(
+        color: Colors.transparent,
+        child: ListTile(
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+          title: Row(
+            children: [
+              Text(
+                model.name,
                 style: TextStyle(
-                  color: badgeText,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w600,
+                  color: isSelected ? const Color(0xFFFF914D) : Colors.white,
+                  fontSize: 14,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
                 ),
               ),
-            ),
-          ],
-        ),
-        subtitle: Padding(
-          padding: const EdgeInsets.only(top: 2),
-          child: Text(
-            model.description,
-            style: const TextStyle(
-              color: Color(0xFF8E8E93),
-              fontSize: 12,
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: badgeBg,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  model.badge,
+                  style: TextStyle(
+                    color: badgeText,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          subtitle: Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Text(
+              model.description,
+              style: const TextStyle(
+                color: Color(0xFF8E8E93),
+                fontSize: 12,
+              ),
             ),
           ),
+          trailing: isSelected
+              ? const Icon(Icons.check_circle_rounded,
+                  color: Color(0xFFEE6018), size: 20)
+              : null,
+          onTap: () => Navigator.pop(context, model),
         ),
-        trailing: isSelected
-            ? const Icon(Icons.check_circle_rounded,
-                color: Color(0xFFEE6018), size: 20)
-            : null,
-        onTap: () => Navigator.pop(context, model),
       ),
     );
   }

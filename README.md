@@ -4,7 +4,7 @@
 
 ### The Persistent, Local-First AI Desktop Assistant for Windows
 
-HELIX is a local-first desktop agent that works with your operating system, terminal, and the context you choose to share; it asks for confirmation before system-level or critical actions.
+HELIX is a local-first desktop agent that works with your operating system, terminal, and the context you choose to share; it applies configurable confirmation policies before sensitive actions.
 
 [Website](https://helix-assistant.vercel.app) | [Downloads](https://helix-assistant.vercel.app/download) | [Features](https://helix-assistant.vercel.app/features) | [Docs](https://helix-assistant.vercel.app/docs) | [Releases](https://github.com/joelpizza0818-blip/Helix-Assitant/releases) | [FAQ](FAQ.md) | [Support](SUPPORT.md) | [Security](SECURITY.md)
 
@@ -26,7 +26,7 @@ HELIX is a local-first desktop agent that works with your operating system, term
 - **Choose an AI provider:** configure supported cloud providers or local model endpoints, with provider-key fallback where configured; credentials and provider access are your responsibility.
 - **Extend HELIX:** add reviewable Markdown skills and opt-in local MCP servers.
 - **Keep useful context:** use local session memory and the Context Compression Layer (CCL) to pack large tool outputs and retrieve their stored originals.
-- **Choose a shell:** HELIX Normal (Electron), Lite (Tauri), the Android mobile companion, or CLI. Official desktop installers are currently available for Windows x64 only.
+- **Choose a client:** HELIX Desktop (Electron), the Android mobile companion, or CLI. Official desktop installers are available for Windows x64, Linux x64 and macOS on Apple Silicon.
 
 <!-- HELIX-DATA:model-summary:start -->
 The repository catalog contains **49 entries** across 8 provider identifiers: `anthropic` (7), `free` (6), `google` (4), `groq` (5), `llama_server` (1), `ollama` (8), `openai` (10), `openrouter` (8). These are configured catalog entries, not a guarantee of provider access or successful live requests. See [config/model-catalog.json](config/model-catalog.json).
@@ -64,7 +64,7 @@ Click any preview to play the video from the live landing page.
     <td width="50%" align="center">
       <strong>Natural desktop interaction</strong><br><br>
       <img src="docs/assets/demo/helix-chat-capabilities.png" alt="HELIX chat capabilities" width="100%">
-      <p align="left"><em>Use chat to request supported desktop, terminal, file, and browser tasks, with confirmation for sensitive actions.</em></p>
+      <p align="left"><em>Use chat to request supported desktop, terminal, file, and browser tasks, with configurable confirmation for sensitive actions.</em></p>
     </td>
     <td width="50%" align="center">
       <strong>Provider key failover</strong><br><br>
@@ -99,15 +99,16 @@ Gallery videos are opened on demand rather than eagerly downloaded on first load
 ## Download
 
 <!-- HELIX-DATA:download-rows:start -->
-| Product | Platform | Public release / download | Status |
+| Product | Platform | Release / official download | Status |
 |---|---|---|---|
-| HELIX Normal | Windows x64 | [v0.7.1](https://github.com/joelpizza0818-blip/Helix-Assitant/releases/tag/v0.7.1) / [Download page](https://helix-assistant.vercel.app/download) | Public release published; no installer asset is attached. Use the authenticated download page. |
-| HELIX Lite | Windows x64 | [lite-v0.7.1](https://github.com/joelpizza0818-blip/Helix-Assitant/releases/tag/lite-v0.7.1) | Published with Windows installer and SHA-256 sidecar. |
-| HELIX Mobile | Android APK | [mobile-v0.7.1](https://github.com/joelpizza0818-blip/Helix-Assitant/releases/tag/mobile-v0.7.1) | Published with four APK variants and SHA-256 sidecars. |
-| HELIX CLI | Node.js / npm | [npm package](https://www.npmjs.com/package/helix-assistant-cli) | npm latest 0.6.1; repository source is 0.7.1. |
+| HELIX Normal | Windows x64 | [v0.9.2](https://github.com/joelpizza0818-blip/Helix-Assitant/releases) / [Download page](https://helix-assistant.vercel.app/download) | Source v0.9.2; no published public release found. |
+| HELIX Linux desktop | Linux x64 | [Download page](https://helix-assistant.vercel.app/download) | Latest published 0.9.0 via authenticated download; AppImage and .deb; unsigned, no auto-update. |
+| HELIX macOS desktop | macOS arm64 | [Download page](https://helix-assistant.vercel.app/download) | Latest published 0.9.0 via authenticated download; DMG and ZIP; unsigned, not notarized, no auto-update. |
+| HELIX Mobile | Android APK | [mobile-v0.11.0](https://github.com/joelpizza0818-blip/Helix-Assitant/releases) | Source mobile-v0.11.0; no published public release found. |
+| HELIX CLI | Node.js / npm | [npm package](https://www.npmjs.com/package/helix-assistant-cli) | npm latest 0.9.0; repository source is 0.9.2. |
 <!-- HELIX-DATA:download-rows:end -->
 
-The Windows desktop installers are not Authenticode-signed, so SmartScreen may show a warning. Verify the SHA-256 published with the artifact before running it. Official desktop installers are currently available for Windows x64 only; Linux and macOS desktop installers are not published.
+The Windows desktop installers are not Authenticode-signed, so SmartScreen may show a warning. Verify the SHA-256 published with the artifact before running it. Linux x64 builds are published as AppImage and .deb packages, and macOS builds are published for Apple Silicon (arm64) as DMG and ZIP. Both are unsigned, the macOS build is not notarized, and neither platform has auto-update yet. Official desktop installers are available for Windows x64, Linux x64 and macOS arm64 only.
 
 ## Quick start
 
@@ -133,12 +134,12 @@ helix
 ```
 
 <!-- HELIX-DATA:cli-version:start -->
-npm's current `latest` version is **0.6.1**; the repository source package is **0.7.1**. The `/subagents` and `/browser live` commands require version **0.5.0 or newer**.
+npm's current `latest` version is **0.9.0**; the repository source package is **0.9.2**. The `/subagents` and `/browser live` commands require version **0.5.0 or newer**.
 <!-- HELIX-DATA:cli-version:end -->
 
 ### From source (Windows PowerShell)
 
-The repository's release workflows use Node.js 24 and Python 3.11 for the agent; the minimum supported Node.js version for local development is not declared. Rust and Cargo are needed to build HELIX Lite.
+The repository's release workflows use Node.js 24 and Python 3.11 for the agent; the minimum supported Node.js version for local development is not declared.
 
 ```powershell
 git clone https://github.com/joelpizza0818-blip/Helix-Assitant.git
@@ -151,7 +152,7 @@ npm run dev:desktop
 
 ```mermaid
 flowchart TD
-    U[User] --> UI[Electron / Tauri / CLI]
+    U[User] --> UI[Electron / CLI]
     UI -->|authenticated local WebSocket| A[Python agent]
     M[Mobile companion] -->|configured SSH or relay path| A
     A --> R[Configured model router]
@@ -185,7 +186,6 @@ flowchart LR
 | Folder | Responsibility |
 |---|---|
 | `apps/desktop/` | Electron desktop shell and renderer |
-| `apps/desktop-tauri/` | Tauri desktop Lite shell |
 | `apps/cli/` | npm terminal client |
 | `movil/` | Flutter mobile companion |
 | `services/agent/` | Python agent, tools, providers, permissions, and memory |
@@ -198,7 +198,7 @@ flowchart LR
 
 ## Security and privacy
 
-HELIX classifies tool operations as `READ_ONLY`, `LOW_RISK`, `MODIFY`, `EXECUTE`, `SYSTEM`, or `CRITICAL`. Policies are action-specific; system and critical operations require human confirmation before execution. Confirmation checks do not replace operating-system permissions.
+HELIX classifies tool operations as `READ_ONLY`, `LOW_RISK`, `MODIFY`, `EXECUTE`, `SYSTEM`, or `CRITICAL`. Policies are action-specific; system and critical operations require human confirmation in Always Ask, Smart Approval, and Auto Approve. The explicit Allow All mode disables confirmation prompts. Confirmation checks do not replace operating-system permissions.
 
 The agent runs locally, but prompts and context you provide—including selected screen content—may be sent to the configured AI provider. Remote speech services, account/download flows, and other enabled integrations may also send data to their respective services. Credentials can come from the operating-system keyring or the agent environment; never share logs or configuration files without checking them for sensitive data.
 
@@ -236,7 +236,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the complete testing command list and
 ## Project status
 
 <!-- HELIX-DATA:project-status:start -->
-Normal 0.7.1: published (no installer asset on the public release); Lite 0.7.1: published; Android 0.7.1: published; CLI npm latest 0.6.1 (repository source 0.7.1).
+Desktop 0.9.2: not published (no installer asset on the public release); Linux desktop: published 0.9.0; macOS desktop: published 0.9.0; Android 0.11.0: not published; CLI npm latest 0.9.0 (repository source 0.9.2).
 <!-- HELIX-DATA:project-status:end -->
 
 ## License

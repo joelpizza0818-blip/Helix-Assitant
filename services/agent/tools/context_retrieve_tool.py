@@ -12,7 +12,9 @@ completo o cualquier contenido que el CCL empaquetó y le entregó resumido.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Dict, Iterator, Optional
 
 try:
     from services.agent.tools.base_tool import BaseTool, ToolResult, ToolSchema
@@ -24,6 +26,27 @@ except ImportError:
 logger = logging.getLogger(__name__)
 _DEFAULT_RETRIEVE_CHARS = 12_000
 _MAX_RETRIEVE_CHARS = 50_000
+
+# The registered tool is a singleton, so the active CCL session must travel with
+# the executing task instead of being stored on the shared instance.
+_current_ccl_session_id: ContextVar[Optional[str]] = ContextVar(
+    "helix_ccl_session_id", default=None
+)
+
+
+def current_ccl_session_id() -> Optional[str]:
+    """Return the CCL session bound to the current async context, if any."""
+    return _current_ccl_session_id.get()
+
+
+@contextmanager
+def ccl_session_scope(session_id: str) -> Iterator[None]:
+    """Bind ``session_id`` for this context and restore the previous value."""
+    token = _current_ccl_session_id.set(session_id)
+    try:
+        yield
+    finally:
+        _current_ccl_session_id.reset(token)
 
 
 class ContextRetrieveTool(BaseTool):
@@ -92,8 +115,10 @@ class ContextRetrieveTool(BaseTool):
                 ),
             )
 
-        # Accept short prefix (first 8+ chars) by searching the store
-        ccl = get_ccl(self._session_id)
+        # Resolve the per-task binding first; the constructor value is only a
+        # fallback for direct callers that do not open a task scope.
+        session_id = current_ccl_session_id() or self._session_id
+        ccl = get_ccl(session_id)
 
         # Try exact match first
         content = ccl.retrieve(block_id)
@@ -121,7 +146,7 @@ class ContextRetrieveTool(BaseTool):
         next_offset = offset + len(chunk)
         logger.info(
             "CCL retrieve tool block=%s chars=%d offset=%d returned=%d session=%s",
-            block_id[:16], char_count, offset, len(chunk), self._session_id,
+            block_id[:16], char_count, offset, len(chunk), session_id,
         )
         return ToolResult(
             success=True,

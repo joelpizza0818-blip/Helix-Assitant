@@ -18,9 +18,20 @@ contextBridge.exposeInMainWorld('helix', {
     attachments?: Array<{ name: string; mime_type: string; size: number; data_base64: string }>
   }): Promise<void> => ipcRenderer.invoke('helix:send-message', payload),
 
+  requestAgent: (type: string, payload?: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('helix:agent-request', { type, payload: payload ?? {} }),
+
   // Cancel a running background task
   cancelTask: (taskId: string): void => {
     ipcRenderer.send('helix:cancel-task', taskId)
+  },
+
+  pauseTask: (taskId: string): void => {
+    ipcRenderer.send('helix:pause-task', taskId)
+  },
+
+  resumeTask: (taskId: string): void => {
+    ipcRenderer.send('helix:resume-task', taskId)
   },
 
   emergencyStop: (): void => {
@@ -41,6 +52,11 @@ contextBridge.exposeInMainWorld('helix', {
     ipcRenderer.send('helix:reject-action', requestId)
   },
 
+  // Answer the main agent's multiple-choice question card
+  answerUserQuestion: (requestId: string, key: string, text?: string): void => {
+    ipcRenderer.send('helix:answer-question', { requestId, key, text: text ?? '' })
+  },
+
   quit: (): void => {
     ipcRenderer.send('helix:quit')
   },
@@ -52,6 +68,14 @@ contextBridge.exposeInMainWorld('helix', {
 
   openAgentPanel: (): void => {
     ipcRenderer.send('helix:open-agent-panel')
+  },
+
+  toggleOrchestrationGraph: (): void => {
+    ipcRenderer.send('helix:toggle-orchestration-graph')
+  },
+
+  closeOrchestrationGraph: (): void => {
+    ipcRenderer.send('helix:close-orchestration-graph')
   },
 
   ensureOllama: (): Promise<{ ok: boolean; status?: string }> =>
@@ -78,9 +102,31 @@ contextBridge.exposeInMainWorld('helix', {
     message: string
     output: string
   }> => ipcRenderer.invoke('helix:install-playwright-chromium'),
+  getElevationStatus: (): Promise<{ platform: string; isElevated: boolean; canElevate: boolean }> =>
+    ipcRenderer.invoke('helix:get-elevation-status'),
+  relaunchElevated: (): Promise<{ ok: boolean; alreadyElevated?: boolean; cancelled?: boolean; error?: string }> =>
+    ipcRenderer.invoke('helix:relaunch-elevated'),
 
-  testTts: (text?: string): Promise<unknown> =>
-    ipcRenderer.invoke('helix:test-tts', text),
+  getDeveloperTerminalStatus: () =>
+    ipcRenderer.invoke('helix:developer-terminal-status'),
+  startDeveloperTerminal: (options: {
+    project_id: string
+    shell: 'powershell' | 'cmd' | 'bash'
+    cols: number
+    rows: number
+  }) => ipcRenderer.invoke('helix:developer-terminal-start', options),
+  writeDeveloperTerminal: (sessionId: string, data: string) =>
+    ipcRenderer.invoke('helix:developer-terminal-write', sessionId, data),
+  closeDeveloperTerminal: (sessionId: string) =>
+    ipcRenderer.invoke('helix:developer-terminal-close', sessionId),
+  onDeveloperTerminalData: (fn: (event: { session_id: string; data: string }) => void) =>
+    createEventListener('helix:developer-terminal-data', fn),
+  onDeveloperTerminalExit: (
+    fn: (event: { session_id: string; exit_code: number | null; signal: string | null }) => void,
+  ) => createEventListener('helix:developer-terminal-exit', fn),
+
+  testTts: (payload?: string | { text?: string; provider?: string; voice_id?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('helix:test-tts', payload),
 
   getMemoryStatus: (): Promise<unknown> =>
     ipcRenderer.invoke('helix:get-memory-status'),
@@ -92,12 +138,22 @@ contextBridge.exposeInMainWorld('helix', {
     ipcRenderer.invoke('helix:import-project-folder', folderPath),
   getProjectFiles: (projectId: string): Promise<unknown> =>
     ipcRenderer.invoke('helix:get-project-files', projectId),
+  readProjectFile: (projectId: string, relativePath: string): Promise<unknown> =>
+    ipcRenderer.invoke('helix:read-project-file', projectId, relativePath),
+  writeProjectFile: (
+    projectId: string,
+    relativePath: string,
+    content: string,
+  ): Promise<unknown> =>
+    ipcRenderer.invoke('helix:write-project-file', projectId, relativePath, content),
   createProjectEntry: (
     projectId: string,
     relativePath: string,
     entryType: 'file' | 'folder',
   ): Promise<unknown> =>
     ipcRenderer.invoke('helix:create-project-entry', projectId, relativePath, entryType),
+  initializeProject: (projectId: string, template: 'blank' | 'custom' | 'python' | 'node' | 'web'): Promise<unknown> =>
+    ipcRenderer.invoke('helix:initialize-project', projectId, template),
   importProjectFiles: (projectId: string, targetDirectory: string): Promise<unknown> =>
     ipcRenderer.invoke('helix:import-project-files', projectId, targetDirectory),
   setActiveProject: (projectId: string | null): Promise<unknown> =>
@@ -183,8 +239,38 @@ contextBridge.exposeInMainWorld('helix', {
       profile_id: profileId,
     }),
 
-  chatWithSubagent: (profileId: string, message: string): Promise<unknown> =>
-    ipcRenderer.invoke('helix:chat-subagent', profileId, message),
+  getSubagentChatHistory: (profileId: string): Promise<unknown[]> =>
+    ipcRenderer.invoke('helix:get-subagent-chat-history', profileId),
+
+  getSubagentGroups: (): Promise<unknown[]> =>
+    ipcRenderer.invoke('helix:get-subagent-groups'),
+
+  getSubagentGroupMessages: (groupId: string): Promise<unknown[]> =>
+    ipcRenderer.invoke('helix:get-subagent-group-messages', groupId),
+
+  createSubagentGroup: (name: string, participants: string[]): Promise<unknown> =>
+    ipcRenderer.invoke('helix:create-subagent-group', name, participants),
+
+  sendSubagentGroupMessage: (
+    groupId: string,
+    message: string,
+    attachments: Array<{ name: string; mime_type: string; data_base64: string }>,
+    mentions: string[],
+  ): Promise<unknown> =>
+    ipcRenderer.invoke(
+      'helix:send-subagent-group-message',
+      groupId,
+      message,
+      attachments,
+      mentions,
+    ),
+
+  chatWithSubagent: (
+    profileId: string,
+    message: string,
+    attachments: Array<{ name: string; mime_type: string; data_base64: string }> = [],
+  ): Promise<unknown> =>
+    ipcRenderer.invoke('helix:chat-subagent', profileId, message, attachments),
 
   getSubagentMemories: (profileId: string): Promise<unknown[]> =>
     ipcRenderer.invoke('helix:get-subagent-memories', profileId),
@@ -247,6 +333,45 @@ contextBridge.exposeInMainWorld('helix', {
   validateKey: (provider: string, slot: number, key: string): Promise<string> =>
     ipcRenderer.invoke('helix:validate-key', provider, slot, key),
 
+  startCopilotLogin: (): Promise<{ device_code: string; user_code: string; verification_uri: string; expires_in: number; interval: number }> =>
+    ipcRenderer.invoke('helix:start-copilot-login'),
+
+  pollCopilotLogin: (deviceCode: string): Promise<{ status: string; access_token?: string; has_copilot?: boolean; message?: string }> =>
+    ipcRenderer.invoke('helix:poll-copilot-login', deviceCode),
+
+  getKeylessProviderStatus: (): Promise<Record<string, any>> =>
+    ipcRenderer.invoke('helix:get-keyless-provider-status'),
+
+  disconnectKeylessProvider: (providerId: string, target?: string): Promise<{ status: string; provider_id?: string; message?: string }> =>
+    ipcRenderer.invoke('helix:disconnect-keyless-provider', providerId, target),
+
+  saveCodexAuth: (token: string): Promise<{ status: string; provider_id: string }> =>
+    ipcRenderer.invoke('helix:save-codex-auth', token),
+
+  connectCodexDesktop: (): Promise<{ status: string; provider_id?: string; user_info?: Record<string, string | null>; message?: string }> =>
+    ipcRenderer.invoke('helix:connect-codex-desktop'),
+
+  refreshCodexDesktopToken: (): Promise<{ status: string; provider_id?: string; message?: string }> =>
+    ipcRenderer.invoke('helix:refresh-codex-desktop-token'),
+
+  startOpenCodeServer: (): Promise<{ started: boolean; url?: string; error?: string; already_running?: boolean }> =>
+    ipcRenderer.invoke('helix:start-opencode-server'),
+
+  stopOpenCodeServer: (): Promise<{ stopped: boolean; pid?: string; error?: string }> =>
+    ipcRenderer.invoke('helix:stop-opencode-server'),
+
+  getOpenCodePairingLink: (): Promise<{ ok: boolean; pairing_url?: string; error?: string }> =>
+    ipcRenderer.invoke('helix:get-opencode-pairing-link'),
+
+  connectAntigravity: (): Promise<{ status: string; provider_id?: string; message?: string }> =>
+    ipcRenderer.invoke('helix:connect-antigravity'),
+
+  saveCopilotToken: (token: string): Promise<{ status: string; has_copilot_session?: boolean; message?: string; hint?: string }> =>
+    ipcRenderer.invoke('helix:save-copilot-token', token),
+
+  refreshKeylessModels: (providerId?: string): Promise<{ status: string; models: Record<string, number> }> =>
+    ipcRenderer.invoke('helix:refresh-keyless-models', providerId),
+
   getSkills: (): Promise<unknown[]> =>
     ipcRenderer.invoke('helix:get-skills'),
 
@@ -273,6 +398,9 @@ contextBridge.exposeInMainWorld('helix', {
 
   saveWorkflow: (workflow: object): Promise<unknown> =>
     ipcRenderer.invoke('helix:save-workflow', workflow),
+
+  saveWorkflowSkill: (id: string, triggers?: string[]): Promise<unknown> =>
+    ipcRenderer.invoke('helix:save-workflow-skill', id, triggers),
 
   deleteWorkflow: (id: string): Promise<{ deleted: boolean }> =>
     ipcRenderer.invoke('helix:delete-workflow', id),
@@ -326,6 +454,15 @@ contextBridge.exposeInMainWorld('helix', {
   onVoiceCaptureStopped: (fn: () => void): (() => void) =>
     createEventListener('helix:voice_capture_stopped', fn),
 
+  voiceSend: (message: { type: string; payload: Record<string, unknown> }): Promise<boolean> =>
+    ipcRenderer.invoke('helix:voice-send', message),
+
+  setLiveVoiceMode: (enabled: boolean, suppressed = false): Promise<boolean> =>
+    ipcRenderer.invoke('helix:set-live-voice-mode', enabled, suppressed),
+
+  onVoiceEvent: (fn: (event: { type: string; payload: Record<string, unknown> }) => void): (() => void) =>
+    createEventListener('helix:voice-event', fn),
+
   onTaskUpdate: (fn: (task: unknown) => void): (() => void) =>
     createEventListener('helix:task-update', fn),
 
@@ -340,15 +477,46 @@ contextBridge.exposeInMainWorld('helix', {
 
   onBrowserFrame: (fn: (event: unknown) => void): (() => void) =>
     createEventListener('helix:browser_frame', fn),
+  // Computer Use Runtime (independiente de Browser Use / Playwright)
+  computerRuntimeStart: (payload?: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('helix:computer-runtime-start', payload ?? {}),
+  computerRuntimePerform: (request: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('helix:computer-runtime-perform', request),
+  computerRuntimeCancel: (reason?: string): Promise<unknown> =>
+    ipcRenderer.invoke('helix:computer-runtime-cancel', { reason: reason ?? 'ESC (renderer)' }),
+  computerRuntimeStop: (reason?: string): Promise<unknown> =>
+    ipcRenderer.invoke('helix:computer-runtime-stop', { reason: reason ?? 'Salir' }),
+  computerRuntimeStatus: (): Promise<unknown> =>
+    ipcRenderer.invoke('helix:computer-runtime-status'),
+  computerRuntimeScreenshot: (payload?: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('helix:computer-runtime-screenshot', payload ?? {}),
+  computerRuntimeOcr: (): Promise<unknown> =>
+    ipcRenderer.invoke('helix:computer-runtime-ocr'),
+  computerRuntimeAccessibilityTree: (payload?: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('helix:computer-runtime-accessibility-tree', payload ?? {}),
+  onComputerRuntimeEvent: (fn: (event: unknown) => void): (() => void) =>
+    createEventListener('helix:computer-runtime-event', fn),
 
   onModelRequest: (fn: (request: unknown) => void): (() => void) =>
     createEventListener('helix:model_request', fn),
+
+  onToolRoutingKpi: (fn: (event: unknown) => void): (() => void) =>
+    createEventListener('helix:tool-routing-kpi', fn),
 
   onConfirmationRequest: (fn: (req: unknown) => void): (() => void) =>
     createEventListener('helix:confirmation-request', fn),
 
   onConfirmationResolved: (fn: (request: { request_id: string }) => void): (() => void) =>
     createEventListener('helix:confirmation-resolved', fn),
+
+  onUserQuestion: (fn: (question: unknown) => void): (() => void) =>
+    createEventListener('helix:user-question', fn),
+
+  onUserQuestionResolved: (fn: (payload: unknown) => void): (() => void) =>
+    createEventListener('helix:user-question-resolved', fn),
+
+  onSubagentDirectMessage: (fn: (message: unknown) => void): (() => void) =>
+    createEventListener('helix:subagent_direct_message', fn),
 
   onError: (fn: (err: unknown) => void): (() => void) =>
     createEventListener('helix:error', fn),
@@ -412,4 +580,15 @@ contextBridge.exposeInMainWorld('helix', {
     ipcRenderer.invoke('helix:admin-logs', accessToken),
   clearAdminLogs: (accessToken: string): Promise<{ success: boolean }> =>
     ipcRenderer.invoke('helix:admin-clear-logs', accessToken),
+  openCodePreview: (payload: { html: string; title?: string }): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke('helix:open-code-preview', payload),
+  runSandboxCode: (payload: { language: string; code: string; timeoutMs?: number }): Promise<{
+    exitCode: number
+    stdout: string
+    stderr: string
+    durationMs: number
+    language: string
+    timedOut: boolean
+    error?: string
+  }> => ipcRenderer.invoke('helix:run-sandbox-code', payload),
 })

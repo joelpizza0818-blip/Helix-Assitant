@@ -7,14 +7,20 @@ This guide covers the independent desktop, mobile, CLI, and web channels. A sour
 1. Confirm the intended version in the channel's source manifest and inspect the complete diff.
 2. Check that the release tag is unused and matches the channel format:
    - Desktop Normal: `vX.Y.Z`
-   - Desktop Lite: `lite-vX.Y.Z`
    - Android: `mobile-vX.Y.Z`
    - CLI: npm package version and `latest` dist-tag; it does not share a GitHub release tag.
 3. Run the tests and builds required by the channel, including security/dependency checks in the release workflow.
 4. Confirm required signing keys, repository variables, tokens, and deployment credentials are present in their secret stores. Never put them in the repository or release notes.
-5. Review migration state and prepare any user-facing release notes. Do not treat either as an automatic side effect of publishing.
+5. For Desktop, verify `VITE_API_URL` is configured as the deployed HTTPS Community API base URL and that `/api/health/live` and `/api/community/` respond successfully.
+6. Review migration state and prepare any user-facing release notes. Do not treat either as an automatic side effect of publishing.
 
 For example, verify a GitHub tag/release with `git ls-remote --tags origin "refs/tags/<tag>"` and `gh release view <tag>`. Confirm package publication independently with `npm view helix-assistant-cli dist-tags`.
+
+## Windows release credential preflight
+
+Use the manually dispatched **Validate Windows release credentials** workflow before retrying a Windows installer release. It checks the stored `INSTALLER_REPO_TOKEN` against the private installer repository, checks the public Supabase updater endpoints configured by `VITE_SUPABASE_URL` (which depend on `GITHUB_INSTALLER_TOKEN` stored in Supabase Edge Function secrets), and verifies the Community API configured by `VITE_API_URL`. It never accepts token input or prints credential values.
+
+Run it from the `main` branch with `publish_installer` unchecked to validate access only. To explicitly dispatch the existing `publish-windows-installer.yml` workflow for the current desktop version after all checks pass, select `publish_installer`. The dispatch job reads the tag from `apps/desktop/package.json` and requires that release to exist. This does not create another source tag or release. The validation job has read-only repository access; only the opt-in dispatch job receives `actions: write`. A failed preflight identifies which secret store or service needs attention; configure secret values only in GitHub Actions Secrets or Supabase Edge Function Secrets.
 
 ## Desktop Normal (Electron, Windows x64)
 
@@ -25,14 +31,9 @@ For example, verify a GitHub tag/release with `git ls-remote --tags origin "refs
 
 The public source release may contain no installer assets. A published source release alone is not evidence that a user can download the installer.
 
-## Desktop Lite (Tauri, Windows x64)
+## Relay Worker (Cloudflare)
 
-1. Keep `apps/desktop-tauri/package.json`, `apps/desktop-tauri/src-tauri/tauri.conf.json`, and `apps/desktop-tauri/src-tauri/Cargo.toml` on the same version.
-2. Publish the `lite-vX.Y.Z` tag or dispatch `release-desktop-tauri-lite.yml` with the matching version.
-3. The workflow runs desktop contract tests and type checking, builds the agent runtime and NSIS installer, validates `HELIX_CAPABILITY_PUBLIC_KEY`, and publishes the installer with a SHA-256 sidecar.
-4. Verify the release page, installer asset, checksum, signing state, and any updater metadata independently. The current Lite workflow explicitly marks the installer unsigned.
-
-Lite has an independent release and updater path; do not reuse the Normal tag or describe one channel's assets as the other's.
+Run the manually dispatched **Deploy HELIX Relay Worker** workflow after merging relay changes to `main`. It runs the relay tests and Wrangler dry-run before deployment, then uses `CLOUDFLARE_API_TOKEN` (Actions secret) and `CLOUDFLARE_ACCOUNT_ID` (repository variable). Verify the workflow completed and check the deployed Worker's `/health` endpoint; that endpoint alone does not verify mobile pairing or message routing.
 
 ## Mobile (Android)
 
@@ -58,6 +59,10 @@ The landing site deployment and its download/catalog data are separate from GitH
 
 Do not announce an installer as available because its source tag exists. Linux and macOS agent/relay test-matrix results do not prove that desktop installers exist for those operating systems.
 
+Linux and macOS desktop packages are built by `publish-desktop-linux.yml` and `publish-desktop-macos.yml` from the tags `desktop-linux-vX.Y.Z` and `desktop-macos-vX.Y.Z`. Each workflow validates that the tag matches `apps/desktop/package.json`, runs the desktop typecheck and tests, builds the PyInstaller agent runtime, packages the app, runs the packaged app with `HELIX_SMOKE_TEST=1` until the bundled agent reports WebSocket readiness, writes SHA-256 sidecars, and publishes the artifacts to the private installer repository. The tags are separate from `vX.Y.Z` (Windows) and `mobile-vX.Y.Z` (Android) and must never be reused across channels.
+
+Publishing to the private installer repository does not make a package visible on the landing site. An administrator must still select the version in the public installer catalog.
+
 ## Artifacts, signatures, and checksums
 
 - Check the exact asset names, platform, architecture, version, and release status.
@@ -74,4 +79,4 @@ Release announcements, changelog/What's New updates, and download-catalog change
 
 ## Generated README release data
 
-The README download/status table and model-catalog summary are generated from the repository manifests, `config/model-catalog.json`, public GitHub release metadata, and the npm registry. `npm run docs:sync` refreshes them. A daily workflow opens or updates a pull request when those values change; review the data and links before merging. `npm run docs:check` validates the committed snapshot and generated sections without making network requests.
+The README download/status table and model-catalog summary are generated from the repository manifests, `config/model-catalog.json`, public GitHub release metadata, the private installer-release repository, and the npm registry. `npm run docs:sync` refreshes them and requires `INSTALLER_REPO_TOKEN` (or an authenticated `GITHUB_TOKEN`) with read access to that private repository. The Desktop version workflow passes its configured installer-repository token. A daily workflow opens or updates a pull request when those values change; review the data and links before merging. `npm run docs:check` validates the committed snapshot and generated sections without making network requests.

@@ -4,6 +4,44 @@ const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{20,64}$/
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{20,64}$/
 const MAX_MESSAGE_BYTES = 1024 * 1024
 const MAX_MOBILE_TEXT_LENGTH = 50_000
+const MAX_MOBILE_HISTORY_MESSAGES = 40
+const MAX_MOBILE_HISTORY_CHARACTERS = 40_000
+type MobileDesktopControlType =
+  | 'DESKTOP_STREAM_START'
+  | 'DESKTOP_STREAM_STOP'
+  | 'REMOTE_CONTROL_MOUSE'
+  | 'REMOTE_CONTROL_KEYBOARD'
+
+const MOBILE_DESKTOP_CONTROL_TYPES = new Set<MobileDesktopControlType>([
+  'DESKTOP_STREAM_START',
+  'DESKTOP_STREAM_STOP',
+  'REMOTE_CONTROL_MOUSE',
+  'REMOTE_CONTROL_KEYBOARD',
+])
+const REMOTE_MOUSE_ACTIONS = new Set([
+  'move',
+  'click',
+  'double_click',
+  'right_click',
+  'drag',
+  'scroll',
+])
+const REMOTE_MOUSE_BUTTONS = new Set(['left', 'middle', 'right'])
+const REMOTE_KEYBOARD_KEYS = new Set([
+  'enter',
+  'tab',
+  'esc',
+  'backspace',
+  'space',
+  'up',
+  'down',
+  'left',
+  'right',
+  'home',
+  'end',
+  'delete',
+  'return',
+])
 const CONFIRMATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const PAIRING_TTL_SECONDS = 5 * 60
 const PENDING_TTL_SECONDS = 5 * 60
@@ -13,11 +51,102 @@ const DESKTOP_TO_MOBILE_TYPES = new Set([
   'task_update',
   'confirmation_request',
   'confirmation_resolved',
+  'user_question',
+  'user_question_resolved',
   'error',
   'skills_response',
+  'models_response',
+  'model_selection_response',
   'subagent_response',
   'browser_frame',
+  'desktop_frame',
+  'VOICE_MESSAGE',
 ])
+
+const MOBILE_VOICE_TYPES = new Set([
+  'VOICE_SESSION_START',
+  'VOICE_SESSION_STOP',
+  'VOICE_AUDIO_CHUNK',
+  'VOICE_RECORDING_START',
+  'VOICE_RECORDING_STOP',
+  'VOICE_INTERRUPT',
+  'VOICE_CONFIRMATION',
+  'VOICE_CONFIRMATION_TEXT',
+  'VOICE_MUTE',
+  'VOICE_UNMUTE',
+  'VOICE_PLAYBACK_PROGRESS',
+  'VOICE_PLAYBACK_DONE',
+  'VOICE_PING',
+])
+
+const SERVER_VOICE_TYPES = new Set([
+  'VOICE_SESSION_READY',
+  'VOICE_STATE',
+  'VOICE_TRANSCRIPT',
+  'VOICE_ASSISTANT_TEXT',
+  'VOICE_SPEECH_TEXT',
+  'VOICE_AUDIO_SEGMENT',
+  'VOICE_AUDIO_STOP',
+  'VOICE_SPEAKING_END',
+  'VOICE_INTERRUPTED',
+  'VOICE_CONFIRMATION_REQUEST',
+  'VOICE_CONFIRMATION_RESOLVED',
+  'VOICE_LEVEL',
+  'VOICE_ERROR',
+  'VOICE_PONG',
+  'VOICE_SESSION_CLOSED',
+])
+
+const VOICE_SERVER_FIELDS = new Set([
+  'session_id',
+  'state',
+  'reason',
+  'mode',
+  'conversation_id',
+  'muted',
+  'awaiting_agent',
+  'previous',
+  'server_audio',
+  'sample_rate',
+  'stt',
+  'tts',
+  'local_only',
+  'confirmation_ttl_seconds',
+  'policy',
+  'text',
+  'speech_text',
+  'had_code',
+  'kinds',
+  'task_id',
+  'level',
+  'index',
+  'segment_index',
+  'audio_base64',
+  'mime_type',
+  'duration_ms',
+  'segment_count',
+  'total_duration_ms',
+  'expects_playback',
+  'preserve_state',
+  'request_id',
+  'action',
+  'what_will_change',
+  'why',
+  'expires_in_seconds',
+  'code',
+  'message',
+  'recoverable',
+  'committed_text',
+  'during',
+  'final',
+  'empty',
+  'error',
+])
+const VOICE_SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/
+const VOICE_SAMPLE_RATES = new Set([8000, 16000, 22050, 24000, 32000, 44100, 48000])
+const MAX_VOICE_CHUNK_BASE64 = 300_000
+const MAX_VOICE_TEXT = 20_000
+const MAX_VOICE_OUTPUT_AUDIO = 900_000
 
 interface Env {
   ROOMS: DurableObjectNamespace<RelayRoom>
@@ -82,8 +211,218 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+function isMobileDesktopControlType(value: unknown): value is MobileDesktopControlType {
+  return typeof value === 'string'
+    && MOBILE_DESKTOP_CONTROL_TYPES.has(value as MobileDesktopControlType)
+}
+
 function messageText(data: string | ArrayBuffer): string {
   return typeof data === 'string' ? data : new TextDecoder().decode(data)
+}
+
+function optionalIndex(value: unknown): number | undefined | null {
+  if (value === undefined) return undefined
+  if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > 100_000) {
+    return null
+  }
+  return value as number
+}
+
+function sanitizeVoicePayload(
+  voiceType: string,
+  payload: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const sessionId = payload.session_id
+  if (typeof sessionId !== 'string' || !VOICE_SESSION_ID_PATTERN.test(sessionId)) {
+    return null
+  }
+  if (voiceType === 'VOICE_SESSION_START') {
+    const mode = payload.mode
+    const language = payload.language
+    const voiceId = payload.voice_id
+    const silenceMs = payload.silence_ms
+    const maxUtteranceMs = payload.max_utterance_ms
+    const sampleRate = payload.sample_rate
+    const vadThreshold = payload.vad_threshold
+    if (
+      (mode !== undefined && mode !== 'live' && mode !== 'normal')
+      || (language !== undefined
+        && (typeof language !== 'string'
+          || !/^[A-Za-z]{2,8}(?:[-_][A-Za-z0-9]{2,8})?$/.test(language)))
+      || (voiceId !== undefined && (typeof voiceId !== 'string' || voiceId.length > 256))
+      || (silenceMs !== undefined
+        && (!Number.isInteger(silenceMs) || (silenceMs as number) < 200 || (silenceMs as number) > 4000))
+      || (maxUtteranceMs !== undefined
+        && (!Number.isInteger(maxUtteranceMs)
+          || (maxUtteranceMs as number) < 1000
+          || (maxUtteranceMs as number) > 120_000))
+      || (sampleRate !== undefined
+        && (!Number.isInteger(sampleRate) || !VOICE_SAMPLE_RATES.has(sampleRate as number)))
+      || (vadThreshold !== undefined
+        && (typeof vadThreshold !== 'number' || !Number.isFinite(vadThreshold)
+          || vadThreshold < 0 || vadThreshold > 1))
+      || (payload.tts_enabled !== undefined && typeof payload.tts_enabled !== 'boolean')
+    ) {
+      return null
+    }
+    return {
+      session_id: sessionId,
+      mode: typeof mode === 'string' ? mode : 'live',
+      // Audio capture always happens on the phone; the relay never grants
+      // remote access to the Desktop microphone.
+      server_audio: false,
+      ...(typeof language === 'string' ? { language } : {}),
+      ...(typeof voiceId === 'string' ? { voice_id: voiceId } : {}),
+      ...(typeof silenceMs === 'number' ? { silence_ms: silenceMs } : {}),
+      ...(typeof maxUtteranceMs === 'number' ? { max_utterance_ms: maxUtteranceMs } : {}),
+      ...(typeof sampleRate === 'number' ? { sample_rate: sampleRate } : {}),
+      ...(typeof vadThreshold === 'number' ? { vad_threshold: vadThreshold } : {}),
+      ...(typeof payload.tts_enabled === 'boolean' ? { tts_enabled: payload.tts_enabled } : {}),
+    }
+  }
+
+  if (voiceType === 'VOICE_AUDIO_CHUNK') {
+    const audio = payload.audio_base64
+    const sampleRate = payload.sample_rate
+    const channels = payload.channels
+    if (
+      typeof audio !== 'string'
+      || audio.length === 0
+      || audio.length > MAX_VOICE_CHUNK_BASE64
+      || !/^[A-Za-z0-9+/]+={0,2}$/.test(audio)
+      || !Number.isInteger(sampleRate)
+      || !VOICE_SAMPLE_RATES.has(sampleRate as number)
+      || channels !== 1
+    ) {
+      return null
+    }
+    return {
+      session_id: sessionId,
+      audio_base64: audio,
+      sample_rate: sampleRate,
+      channels: 1,
+    }
+  }
+
+  if (voiceType === 'VOICE_CONFIRMATION_TEXT') {
+    const text = payload.text
+    const requestId = payload.request_id
+    if (
+      typeof text !== 'string'
+      || text.trim().length === 0
+      || text.length > MAX_VOICE_TEXT
+      || (requestId !== undefined
+        && (typeof requestId !== 'string' || !CONFIRMATION_ID_PATTERN.test(requestId)))
+    ) {
+      return null
+    }
+    return {
+      session_id: sessionId,
+      text,
+      ...(typeof requestId === 'string' ? { request_id: requestId } : {}),
+    }
+  }
+
+  if (voiceType === 'VOICE_CONFIRMATION') {
+    const decision = payload.decision
+    const instructions = payload.instructions
+    const requestId = payload.request_id
+    if (
+      typeof decision !== 'string'
+      || !['approve', 'reject', 'modify'].includes(decision)
+      || (instructions !== undefined
+        && (typeof instructions !== 'string' || instructions.length > 2000))
+      || (requestId !== undefined
+        && (typeof requestId !== 'string' || !CONFIRMATION_ID_PATTERN.test(requestId)))
+      || (decision === 'modify'
+        && (typeof instructions !== 'string' || instructions.trim().length === 0))
+    ) {
+      return null
+    }
+    return {
+      session_id: sessionId,
+      decision,
+      ...(typeof instructions === 'string' ? { instructions } : {}),
+      ...(typeof requestId === 'string' ? { request_id: requestId } : {}),
+    }
+  }
+
+  if (voiceType === 'VOICE_PLAYBACK_PROGRESS' || voiceType === 'VOICE_PLAYBACK_DONE') {
+    const index = optionalIndex(payload.last_index ?? payload.index)
+    if (index === null) return null
+    if (
+      voiceType === 'VOICE_PLAYBACK_DONE'
+      && payload.interrupted !== undefined
+      && typeof payload.interrupted !== 'boolean'
+    ) {
+      return null
+    }
+    return {
+      session_id: sessionId,
+      ...(typeof index === 'number' ? { last_index: index } : {}),
+      ...(typeof payload.interrupted === 'boolean' ? { interrupted: payload.interrupted } : {}),
+    }
+  }
+
+  return { session_id: sessionId }
+}
+
+function sanitizeServerVoicePayload(
+  voiceType: unknown,
+  value: unknown,
+): Record<string, unknown> | null {
+  if (typeof voiceType !== 'string' || !SERVER_VOICE_TYPES.has(voiceType) || !isRecord(value)) {
+    return null
+  }
+  const sessionId = value.session_id
+  if (typeof sessionId !== 'string' || !VOICE_SESSION_ID_PATTERN.test(sessionId)) {
+    return null
+  }
+  if (voiceType === 'VOICE_AUDIO_SEGMENT') {
+    const audio = value.audio_base64
+    if (
+      audio !== undefined
+      && (typeof audio !== 'string'
+        || audio.length > MAX_VOICE_OUTPUT_AUDIO
+        || !/^[A-Za-z0-9+/]+={0,2}$/.test(audio))
+    ) {
+      return null
+    }
+  }
+  const safePayload: Record<string, unknown> = { session_id: sessionId }
+  for (const [key, field] of Object.entries(value)) {
+    if (key !== 'session_id' && VOICE_SERVER_FIELDS.has(key)) safePayload[key] = field
+  }
+  return safePayload
+}
+
+export function sanitizeMobileVoiceMessage(
+  voiceType: unknown,
+  payload: unknown,
+  deviceId: string,
+  deviceName = 'HELIX Mobile',
+): {
+  type: 'VOICE_MESSAGE'
+  payload: { voice_type: string; voice_payload: Record<string, unknown> }
+  source_device_id: string
+  source_device_name: string
+} | null {
+  if (
+    typeof voiceType !== 'string'
+    || !MOBILE_VOICE_TYPES.has(voiceType)
+    || !DEVICE_ID_PATTERN.test(deviceId)
+    || !isRecord(payload)
+  ) {
+    return null
+  }
+  const voicePayload = sanitizeVoicePayload(voiceType, payload)
+  if (!voicePayload) return null
+  return {
+    type: 'VOICE_MESSAGE',
+    payload: { voice_type: voiceType, voice_payload: voicePayload },
+    source_device_id: deviceId,
+    source_device_name: deviceName,
+  }
 }
 
 export function sanitizeMobileMessage(
@@ -97,10 +436,19 @@ export function sanitizeMobileMessage(
 ): {
   type:
     | 'USER_TEXT'
+    | 'PING'
     | 'CONFIRMATION_RESPONSE'
+    | 'USER_QUESTION_ANSWER'
     | 'SKILLS_REQUEST'
+    | 'MODELS_REQUEST'
+    | 'MODEL_SELECTION_REQUEST'
     | 'SUBAGENT_QUERY'
     | 'BROWSER_LIVE_CONTROL'
+    | 'DESKTOP_STREAM_START'
+    | 'DESKTOP_STREAM_STOP'
+    | 'REMOTE_CONTROL_MOUSE'
+    | 'REMOTE_CONTROL_KEYBOARD'
+    | 'VOICE_MESSAGE'
   payload: Record<string, unknown>
   source_device_id: string
   source_device_name: string
@@ -108,10 +456,16 @@ export function sanitizeMobileMessage(
   const payload = message.payload
   if (
     (message.type !== 'USER_TEXT'
+      && message.type !== 'PING'
       && message.type !== 'CONFIRMATION_RESPONSE'
+      && message.type !== 'USER_QUESTION_ANSWER'
       && message.type !== 'SKILLS_REQUEST'
+      && message.type !== 'MODELS_REQUEST'
+      && message.type !== 'MODEL_SELECTION_REQUEST'
       && message.type !== 'SUBAGENT_QUERY'
-      && message.type !== 'BROWSER_LIVE_CONTROL')
+      && message.type !== 'BROWSER_LIVE_CONTROL'
+      && !isMobileDesktopControlType(message.type)
+      && message.type !== 'VOICE_MESSAGE')
     || message.request_id !== undefined
     || !DEVICE_ID_PATTERN.test(deviceId)
     || !payload
@@ -119,6 +473,15 @@ export function sanitizeMobileMessage(
     || Array.isArray(payload)
   ) {
     return null
+  }
+  if (message.type === 'PING') {
+    if (Object.keys(payload).length > 0) return null
+    return {
+      type: 'PING',
+      payload: {},
+      source_device_id: deviceId,
+      source_device_name: deviceName,
+    }
   }
   if (message.type === 'SKILLS_REQUEST') {
     return {
@@ -128,12 +491,146 @@ export function sanitizeMobileMessage(
       source_device_name: deviceName,
     }
   }
+  if (message.type === 'MODELS_REQUEST') {
+    const correlationId = (payload as Record<string, unknown>).correlation_id
+    if (
+      typeof correlationId !== 'string'
+      || !/^[A-Za-z0-9-]{10,64}$/.test(correlationId)
+    ) {
+      return null
+    }
+    return {
+      type: 'MODELS_REQUEST',
+      payload: { correlation_id: correlationId },
+      source_device_id: deviceId,
+      source_device_name: deviceName,
+    }
+  }
+  if (message.type === 'MODEL_SELECTION_REQUEST') {
+    const selection = payload as Record<string, unknown>
+    const correlationId = selection.correlation_id
+    const modelId = selection.model_id
+    const providerId = selection.provider_id
+    if (
+      typeof correlationId !== 'string'
+      || !/^[A-Za-z0-9-]{10,64}$/.test(correlationId)
+      || typeof modelId !== 'string'
+      || modelId.length === 0
+      || modelId.length > 120
+      || /[\u0000-\u001f\u007f]/.test(modelId)
+      || typeof providerId !== 'string'
+      || !['copilot', 'opencode', 'claude_code', 'openai_codex', 'antigravity'].includes(providerId)
+    ) {
+      return null
+    }
+    return {
+      type: 'MODEL_SELECTION_REQUEST',
+      payload: {
+        correlation_id: correlationId,
+        model_id: modelId,
+        provider_id: providerId,
+      },
+      source_device_id: deviceId,
+      source_device_name: deviceName,
+    }
+  }
+  if (message.type === 'VOICE_MESSAGE') {
+    const voiceType = (payload as Record<string, unknown>).voice_type
+    const voicePayload = (payload as Record<string, unknown>).voice_payload
+    return sanitizeMobileVoiceMessage(voiceType, voicePayload, deviceId, deviceName)
+  }
   if (message.type === 'BROWSER_LIVE_CONTROL') {
     const paused = (payload as Record<string, unknown>).paused
     if (typeof paused !== 'boolean') return null
     return {
       type: 'BROWSER_LIVE_CONTROL',
       payload: { paused },
+      source_device_id: deviceId,
+      source_device_name: deviceName,
+    }
+  }
+  if (isMobileDesktopControlType(message.type)) {
+    const controlPayload = payload as Record<string, unknown>
+    const sourceDeviceId = controlPayload.source_device_id
+    if (sourceDeviceId !== undefined && sourceDeviceId !== deviceId) return null
+
+    if (message.type === 'DESKTOP_STREAM_START') {
+      const fps = controlPayload.fps
+      if (!Number.isInteger(fps) || (fps as number) < 1 || (fps as number) > 30) {
+        return null
+      }
+      return {
+        type: message.type,
+        payload: { fps },
+        source_device_id: deviceId,
+        source_device_name: deviceName,
+      }
+    }
+
+    if (message.type === 'DESKTOP_STREAM_STOP') {
+      return {
+        type: message.type,
+        payload: {},
+        source_device_id: deviceId,
+        source_device_name: deviceName,
+      }
+    }
+
+    if (message.type === 'REMOTE_CONTROL_MOUSE') {
+      const action = controlPayload.action
+      const xRatio = controlPayload.x_ratio
+      const yRatio = controlPayload.y_ratio
+      const button = controlPayload.button
+      const amount = controlPayload.amount
+      if (
+        typeof action !== 'string'
+        || !REMOTE_MOUSE_ACTIONS.has(action)
+        || typeof xRatio !== 'number'
+        || !Number.isFinite(xRatio)
+        || xRatio < 0
+        || xRatio > 1
+        || typeof yRatio !== 'number'
+        || !Number.isFinite(yRatio)
+        || yRatio < 0
+        || yRatio > 1
+        || (button !== undefined
+          && (typeof button !== 'string' || !REMOTE_MOUSE_BUTTONS.has(button)))
+        || (amount !== undefined
+          && (!Number.isInteger(amount) || (amount as number) < -10 || (amount as number) > 10))
+      ) {
+        return null
+      }
+      return {
+        type: message.type,
+        payload: {
+          action,
+          x_ratio: xRatio,
+          y_ratio: yRatio,
+          ...(typeof button === 'string' ? { button } : {}),
+          ...(typeof amount === 'number' ? { amount } : {}),
+        },
+        source_device_id: deviceId,
+        source_device_name: deviceName,
+      }
+    }
+
+    const text = controlPayload.text
+    const key = controlPayload.key
+    if (
+      (typeof text === 'string' && (text.length === 0 || text.length > 1000))
+      || (typeof key === 'string' && !REMOTE_KEYBOARD_KEYS.has(key.toLowerCase().trim()))
+      || (text !== undefined && typeof text !== 'string')
+      || (key !== undefined && typeof key !== 'string')
+      || ((text === undefined) === (key === undefined))
+    ) {
+      return null
+    }
+    return {
+      type: message.type,
+      payload: {
+        ...(typeof text === 'string' ? { text } : {}),
+        ...(typeof key === 'string' ? { key: key.toLowerCase().trim() } : {}),
+      },
       source_device_id: deviceId,
       source_device_name: deviceName,
     }
@@ -189,6 +686,32 @@ export function sanitizeMobileMessage(
       source_device_name: deviceName,
     }
   }
+  if (message.type === 'USER_QUESTION_ANSWER') {
+    const requestId = (payload as Record<string, unknown>).request_id
+    const key = (payload as Record<string, unknown>).key
+    const text = (payload as Record<string, unknown>).text
+    if (
+      typeof requestId !== 'string'
+      || !CONFIRMATION_ID_PATTERN.test(requestId)
+      || typeof key !== 'string'
+      || !/^[a-z]$/.test(key)
+      || typeof text !== 'string'
+      || text.length > 4000
+    ) {
+      return null
+    }
+    return {
+      type: 'USER_QUESTION_ANSWER',
+      payload: {
+        request_id: requestId,
+        key,
+        text,
+        answered_by: 'mobile',
+      },
+      source_device_id: deviceId,
+      source_device_name: deviceName,
+    }
+  }
   if (message.type !== 'USER_TEXT') return null
   const rawText = (payload as Record<string, unknown>).text
   if (
@@ -200,14 +723,39 @@ export function sanitizeMobileMessage(
   }
   const rawModel = (payload as Record<string, unknown>).model
   const safeModel = typeof rawModel === 'string' && rawModel.length < 120 ? rawModel : undefined
+  const rawHistory =
+    (payload as Record<string, unknown>).conversation_history ?? []
+  if (!Array.isArray(rawHistory) || rawHistory.length > MAX_MOBILE_HISTORY_MESSAGES) {
+    return null
+  }
+  let historyCharacters = 0
+  const safeHistory: Array<{ role: string; content: string }> = []
+  for (const entry of rawHistory) {
+    if (
+      !isRecord(entry)
+      || (entry.role !== 'user' && entry.role !== 'assistant')
+      || typeof entry.content !== 'string'
+      || entry.content.length > 4000
+    ) {
+      return null
+    }
+    historyCharacters += entry.content.length
+    if (historyCharacters > MAX_MOBILE_HISTORY_CHARACTERS) return null
+    safeHistory.push({ role: entry.role, content: entry.content })
+  }
+  const mobileShellCommand = (payload as Record<string, unknown>).mobile_shell_command
+  if (mobileShellCommand !== undefined && typeof mobileShellCommand !== 'boolean') {
+    return null
+  }
 
   return {
     type: 'USER_TEXT',
     payload: {
       text: rawText,
       conversation_id: `mobile_${deviceId}`,
-      conversation_history: [],
+      conversation_history: safeHistory,
       ...(safeModel ? { model: safeModel } : {}),
+      ...(mobileShellCommand === true ? { mobile_shell_command: true } : {}),
     },
     source_device_id: deviceId,
     source_device_name: deviceName,
@@ -237,6 +785,174 @@ export function sanitizeDesktopMessage(
     return null
   }
   const payload = message.payload as Record<string, unknown>
+  if (message.type === 'user_question') {
+    const questionId = payload.id
+    const question = payload.question
+    const options = payload.options
+    const conversationId = payload.conversation_id
+    if (
+      typeof questionId !== 'string'
+      || !CONFIRMATION_ID_PATTERN.test(questionId)
+      || typeof question !== 'string'
+      || question.trim().length === 0
+      || question.length > 2000
+      || conversationId !== `mobile_${message.target_device_id}`
+      || !Array.isArray(options)
+      || options.length < 1
+      || options.length > 10
+    ) {
+      return null
+    }
+    const safeOptions: Array<{ key: string; label: string; free_text: boolean }> = []
+    for (const option of options) {
+      if (
+        !isRecord(option)
+        || typeof option.key !== 'string'
+        || !/^[a-z]$/.test(option.key)
+        || typeof option.label !== 'string'
+        || option.label.trim().length === 0
+        || option.label.length > 300
+        || typeof option.free_text !== 'boolean'
+      ) {
+        return null
+      }
+      safeOptions.push({
+        key: option.key,
+        label: option.label,
+        free_text: option.free_text,
+      })
+    }
+    return {
+      type: message.type,
+      payload: {
+        id: questionId,
+        question,
+        options: safeOptions,
+        allow_free_text: payload.allow_free_text === true,
+        conversation_id: conversationId,
+      },
+      target_device_id: message.target_device_id,
+    }
+  }
+  if (message.type === 'user_question_resolved') {
+    const requestId = payload.request_id
+    const status = payload.status
+    const conversationId = payload.conversation_id
+    const answer = payload.answer
+    if (
+      typeof requestId !== 'string'
+      || !CONFIRMATION_ID_PATTERN.test(requestId)
+      || !['answered', 'expired'].includes(String(status))
+      || conversationId !== `mobile_${message.target_device_id}`
+      || (answer !== undefined && (typeof answer !== 'string' || answer.length > 4000))
+    ) {
+      return null
+    }
+    return {
+      type: message.type,
+      payload: {
+        request_id: requestId,
+        status,
+        ...(typeof answer === 'string' ? { answer } : {}),
+        conversation_id: conversationId,
+      },
+      target_device_id: message.target_device_id,
+    }
+  }
+  if (message.type === 'model_selection_response') {
+    const correlationId = payload.correlation_id
+    const error = payload.error
+    const success = payload.success
+    if (
+      typeof correlationId !== 'string'
+      || !/^[A-Za-z0-9-]{10,64}$/.test(correlationId)
+      || (error !== undefined && (typeof error !== 'string' || error.length > 500))
+      || (success !== undefined && typeof success !== 'boolean')
+      || (error === undefined && success !== true)
+      || (error !== undefined && success !== undefined)
+    ) {
+      return null
+    }
+    return {
+      type: message.type,
+      payload: {
+        correlation_id: correlationId,
+        ...(success === true ? { success: true } : {}),
+        ...(typeof error === 'string' ? { error } : {}),
+      },
+      target_device_id: message.target_device_id as string,
+    }
+  }
+  if (message.type === 'models_response') {
+    const correlationId = payload.correlation_id
+    const error = payload.error
+    const models = payload.models
+    if (
+      typeof correlationId !== 'string'
+      || !/^[A-Za-z0-9-]{10,64}$/.test(correlationId)
+      || (error !== undefined && (typeof error !== 'string' || error.length > 500))
+      || (models !== undefined && (!Array.isArray(models) || models.length > 200))
+      || (error === undefined && models === undefined)
+    ) {
+      return null
+    }
+    const safeModels: Array<{
+      id: string
+      provider: string
+      display_name: string
+      capabilities?: { cost_tier: string }
+    }> = []
+    for (const model of models ?? []) {
+      if (!isRecord(model)) return null
+      const { id, provider, display_name: displayName, capabilities } = model
+      const costTier = isRecord(capabilities) ? capabilities.cost_tier : undefined
+      if (
+        typeof id !== 'string'
+        || id.length === 0
+        || id.length > 120
+        || /[\u0000-\u001f\u007f]/.test(id)
+        || typeof provider !== 'string'
+        || !['copilot', 'opencode', 'claude_code', 'openai_codex', 'antigravity'].includes(provider)
+        || typeof displayName !== 'string'
+        || displayName.length === 0
+        || displayName.length > 120
+        || (costTier !== undefined
+          && (typeof costTier !== 'string' || costTier.length > 40))
+      ) {
+        return null
+      }
+      safeModels.push({
+        id,
+        provider,
+        display_name: displayName,
+        ...(typeof costTier === 'string'
+          ? { capabilities: { cost_tier: costTier } }
+          : {}),
+      })
+    }
+    return {
+      type: message.type,
+      payload: {
+        correlation_id: correlationId,
+        ...(typeof error === 'string' ? { error } : {}),
+        ...(models !== undefined ? { models: safeModels } : {}),
+      },
+      target_device_id: message.target_device_id as string,
+    }
+  }
+  if (message.type === 'VOICE_MESSAGE') {
+    const voiceType = payload.voice_type
+    const voicePayload = sanitizeServerVoicePayload(voiceType, payload.voice_payload)
+    if (!voicePayload) return null
+    return {
+      type: 'VOICE_MESSAGE',
+      payload: {
+        voice_type: voiceType as string,
+        voice_payload: voicePayload,
+      },
+      target_device_id: message.target_device_id,
+    }
+  }
   if (message.type === 'subagent_response') {
     const correlationId = payload.correlation_id
     const error = payload.error
@@ -276,6 +992,29 @@ export function sanitizeDesktopMessage(
       type: message.type,
       payload: {
         conversation_id: conversationId,
+        mime_type: mimeType,
+        image_base64: imageBase64,
+      },
+      target_device_id: message.target_device_id,
+    }
+  }
+  if (message.type === 'desktop_frame') {
+    const sourceDeviceId = payload.source_device_id
+    const mimeType = payload.mime_type
+    const imageBase64 = payload.image_base64
+    if (
+      sourceDeviceId !== message.target_device_id
+      || mimeType !== 'image/jpeg'
+      || typeof imageBase64 !== 'string'
+      || imageBase64.length > 800_000
+      || !/^[A-Za-z0-9+/]+={0,2}$/.test(imageBase64)
+    ) {
+      return null
+    }
+    return {
+      type: message.type,
+      payload: {
+        source_device_id: sourceDeviceId,
         mime_type: mimeType,
         image_base64: imageBase64,
       },
@@ -677,6 +1416,10 @@ export class RelayRoom extends DurableObject<Env> {
         : null
       if (!sanitized) {
         socket.close(4403, 'Mobile permission denied')
+        return
+      }
+      if (sanitized.type === 'PING') {
+        socket.send(JSON.stringify({ type: 'PONG', payload: {} }))
         return
       }
       this.sendToDesktop(JSON.stringify(sanitized))

@@ -1,6 +1,6 @@
 {
   "name": "helix-assistant-cli",
-  "version": "0.7.1",
+  "version": "0.9.2",
   "description": "HELIX - Interactive Terminal CLI for Windows AI Desktop Agent",
   "private": false,
   "publishConfig": {
@@ -15,7 +15,7 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsc -w -p tsconfig.json",
     "start": "node dist/index.js",
-    "test": "node --test --require ts-node/register/transpile-only tests/cli.test.ts"
+    "test": "node --test --require ts-node/register/transpile-only tests/cli.test.ts tests/agent-client-profiles.test.ts src/ui/userError.test.ts"
   },
   "dependencies": {
     "chalk": "^4.1.2",
@@ -23,7 +23,7 @@
     "dotenv": "^16.4.5",
     "jpeg-js": "^0.4.4",
     "prompts": "^2.4.2",
-    "ws": "^8.16.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/jpeg-js": "^0.3.0",

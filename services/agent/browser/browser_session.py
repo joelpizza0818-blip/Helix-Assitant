@@ -1,7 +1,10 @@
 import logging
+import os
 from pathlib import Path
 from urllib.parse import urlparse
 from typing import Any
+
+from services.agent.storage_paths import get_agent_data_dir
 
 from .input_controller import BrowserInputController
 from .observer import BrowserObserver
@@ -25,7 +28,7 @@ class BrowserSession:
                     box-shadow:inset 0 0 14px rgba(238,96,24,.85), 0 0 12px rgba(238,96,24,.75);
                     pointer-events:none; }
                 .cursor { position:fixed; left:0; top:0; width:28px; height:36px;
-                    opacity:0; transform:translate3d(-100px,-100px,0);
+                    opacity:1; transform:translate3d(16px,16px,0);
                     transition:transform 20ms linear; will-change:transform; }
                 .cursor svg { width:100%; height:100%; overflow:visible;
                     filter:drop-shadow(0 1px 2px rgba(0,0,0,.7)); }
@@ -47,6 +50,9 @@ class BrowserSession:
         (document.documentElement || document).appendChild(host);
         const cursor = shadow.querySelector('.cursor');
         const pulse = shadow.querySelector('.pulse');
+        // Closed shadow roots are not reachable from the outside. Keep a direct
+        // reference on the host so DOM diagnostics can read the cursor transform.
+        host.__helixCursor = cursor;
         window.__helixMoveCursor = (x, y) => {
             cursor.style.opacity = '1';
             cursor.style.transform = `translate3d(${x}px,${y}px,0)`;
@@ -67,6 +73,12 @@ class BrowserSession:
     default_headless = False
     default_browser_type = 'chromium'
     default_browser_channel = 'chrome'
+    # Direct BrowserSession users (for example the research agent) must start
+    # in the isolated profile. The Companion (`browser_target=main`) is a
+    # different transport owned by BrowserControlTool and is only selected
+    # explicitly through Desktop settings.
+    default_browser_target = 'isolated'
+    default_cdp_endpoint = 'http://127.0.0.1:9222'
     default_search_provider = 'google'
     default_research_depth = 2
     default_block_downloads = True
@@ -79,6 +91,13 @@ class BrowserSession:
         browser_channel = settings.get('browser_channel', cls.default_browser_channel)
         if browser_channel in {'bundled', 'chrome', 'msedge'}:
             cls.default_browser_channel = browser_channel
+        target = settings.get('browser_target', cls.default_browser_target)
+        if target in {'isolated', 'main'}:
+            cls.default_browser_target = target
+        endpoint = settings.get('browser_cdp_endpoint', cls.default_cdp_endpoint)
+        parsed = urlparse(endpoint) if isinstance(endpoint, str) else None
+        if parsed and parsed.scheme == 'http' and parsed.hostname in {'127.0.0.1', 'localhost', '::1'} and parsed.port:
+            cls.default_cdp_endpoint = endpoint.rstrip('/')
         cls.default_headless = False
         if settings.get('search_provider') in {'google', 'duckduckgo', 'bing'}:
             cls.default_search_provider = settings['search_provider']
@@ -98,6 +117,8 @@ class BrowserSession:
         self.headless = self.default_headless if headless is None else headless
         self.browser_type = browser_type or self.default_browser_type
         self.browser_channel = self.default_browser_channel
+        self.browser_target = self.default_browser_target
+        self.cdp_endpoint = self.default_cdp_endpoint
         self.search_provider = self.default_search_provider
         self.research_depth = self.default_research_depth
         self.block_downloads = self.default_block_downloads
@@ -126,9 +147,40 @@ class BrowserSession:
         self._playwright = await async_playwright().start()
         
         browser_class = getattr(self._playwright, self.browser_type)
+        if self.browser_target == 'main':
+            if os.environ.get('HELIX_BROWSER_CONTROL_MODE') == 'extension':
+                await self._playwright.stop()
+                self._playwright = None
+                raise RuntimeError(
+                    'The paired browser Companion is the active browser route. '
+                    'Playwright/CDP is disabled in this mode; do not connect to '
+                    '127.0.0.1:9222. Use browser_control with the Companion, or '
+                    'switch the browser target to the isolated profile in Toolbox.'
+                )
+            try:
+                self._browser = await browser_class.connect_over_cdp(self.cdp_endpoint)
+                if not self._browser.contexts:
+                    raise RuntimeError('No browser context exposed')
+                self._context = self._browser.contexts[0]
+                self._page = next((page for page in reversed(self._context.pages) if not page.is_closed()), None)
+                if self._page is None:
+                    self._page = await self._context.new_page()
+                await self._install_virtual_cursor()
+                return
+            except Exception as error:
+                await self._playwright.stop()
+                self._playwright = None
+                self._browser = None
+                self._context = None
+                self._page = None
+                raise RuntimeError(
+                    f'Could not connect to the main browser at {self.cdp_endpoint}. '
+                    'This legacy CDP route is not used by the Companion extension; '
+                    'select the isolated browser profile in Toolbox or enable Chrome '
+                    'Remote Debugging if this route was chosen deliberately.'
+                ) from error
         profile_path = (
-            Path.home()
-            / ".helix"
+            get_agent_data_dir()
             / "browser-profile"
             / self.browser_type
             / self.browser_channel
@@ -181,7 +233,7 @@ class BrowserSession:
         context = self._context
         playwright = self._playwright
         try:
-            if context:
+            if context and self.browser_target != 'main':
                 try:
                     await context.close()
                 except Exception:
@@ -214,6 +266,8 @@ class BrowserSession:
             self.browser_type == self.default_browser_type
             and self.browser_channel == self.default_browser_channel
             and self.headless == self.default_headless
+            and self.browser_target == self.default_browser_target
+            and self.cdp_endpoint == self.default_cdp_endpoint
         )
 
     async def navigate(self, url: str, wait_until: str = "domcontentloaded"):
@@ -232,6 +286,17 @@ class BrowserSession:
         logger.info(f"Navigating to {url}")
         await self._page.goto(url, wait_until=wait_until, timeout=15000)
 
+    async def create_own_tab(self, url: str = "about:blank", wait_until: str = "domcontentloaded"):
+        """Create a fresh Playwright page and make it the active HELIX page."""
+        if not self._context:
+            raise RuntimeError("Browser not started")
+        page = await self._context.new_page()
+        self._page = page
+        self._input_controller = None
+        await self._install_virtual_cursor()
+        if url and url != "about:blank":
+            await self.navigate(url, wait_until=wait_until)
+
     def _locator_for_selector(self, selector: str, *, prefer_css: bool = False):
         return self._input_controller_for_page().locator_for_selector(
             selector, prefer_css=prefer_css
@@ -248,20 +313,52 @@ class BrowserSession:
             x, y, clicked=clicked
         )
 
-    async def move_mouse(self, x: int, y: int) -> None:
-        await self._input_controller_for_page().move_mouse(x, y)
+    async def move_mouse(
+        self, x: int, y: int, *, scroll_into_view: bool = False
+    ) -> None:
+        await self._input_controller_for_page().move_mouse(
+            x, y, scroll_into_view=scroll_into_view
+        )
 
-    async def click_at(self, x: int, y: int, button: str = "left") -> None:
-        await self._input_controller_for_page().click_at(x, y, button)
+    async def click_at(
+        self, x: int, y: int, button: str = "left", *, scroll_into_view: bool = False
+    ) -> None:
+        await self._input_controller_for_page().click_at(
+            x, y, button, scroll_into_view=scroll_into_view
+        )
 
-    async def double_click_at(self, x: int, y: int) -> None:
-        await self._input_controller_for_page().double_click_at(x, y)
+    async def double_click_at(
+        self, x: int, y: int, *, scroll_into_view: bool = False
+    ) -> None:
+        await self._input_controller_for_page().double_click_at(
+            x, y, scroll_into_view=scroll_into_view
+        )
 
-    async def drag(self, x: int, y: int, end_x: int, end_y: int) -> None:
-        await self._input_controller_for_page().drag(x, y, end_x, end_y)
+    async def drag(
+        self,
+        x: int,
+        y: int,
+        end_x: int,
+        end_y: int,
+        *,
+        scroll_into_view: bool = False,
+    ) -> None:
+        await self._input_controller_for_page().drag(
+            x, y, end_x, end_y, scroll_into_view=scroll_into_view
+        )
 
-    async def scroll_at(self, x: int, y: int, direction: str, amount: int) -> None:
-        await self._input_controller_for_page().scroll_at(x, y, direction, amount)
+    async def scroll_at(
+        self,
+        x: int,
+        y: int,
+        direction: str,
+        amount: int,
+        *,
+        scroll_into_view: bool = False,
+    ) -> None:
+        await self._input_controller_for_page().scroll_at(
+            x, y, direction, amount, scroll_into_view=scroll_into_view
+        )
 
     async def click_text(self, text: str):
         await self._input_controller_for_page().click_text(text)
@@ -297,6 +394,71 @@ class BrowserSession:
         """Return a base64-encoded JPEG screenshot, ready to embed or pass to a vision model."""
         import base64
         return base64.b64encode(await self.screenshot()).decode("ascii")
+
+    async def e2e_dom_state(self) -> dict:
+        """Return a compact DOM snapshot for env-gated browser end-to-end checks."""
+        if not self._page:
+            return {}
+        return await self._page.evaluate(
+            """() => {
+                const safeText = value => String(value || '').replace(/\\s+/g, ' ').trim().slice(0, 500);
+                const inputState = element => ({
+                    id: element.id || null,
+                    tag: element.tagName.toLowerCase(),
+                    type: element.getAttribute('type') || null,
+                    value: String(element.value || '').slice(0, 500),
+                });
+                const selectState = element => ({
+                    id: element.id || null,
+                    value: String(element.value || '').slice(0, 500),
+                    text: safeText(element.selectedOptions && element.selectedOptions[0]
+                        ? element.selectedOptions[0].textContent : ''),
+                });
+                const scrollables = Array.from(document.querySelectorAll('*'))
+                    .filter(element => element.clientHeight > 20
+                        && element.scrollHeight > element.clientHeight + 20)
+                    .slice(0, 8)
+                    .map(element => ({
+                        id: element.id || null,
+                        tag: element.tagName.toLowerCase(),
+                        scrollTop: Math.round(element.scrollTop || 0),
+                        scrollHeight: Math.round(element.scrollHeight || 0),
+                        clientHeight: Math.round(element.clientHeight || 0),
+                    }));
+                const iframeTexts = Array.from(document.querySelectorAll('iframe'))
+                    .map(element => {
+                        try {
+                            return safeText(element.contentDocument?.body?.innerText || '');
+                        } catch (error) {
+                            return '';
+                        }
+                    });
+                const cursorHost = document.getElementById('helix-virtual-cursor');
+                const cursor = cursorHost?.__helixCursor
+                    || cursorHost?.shadowRoot?.querySelector('.cursor');
+                const spans = {};
+                for (const element of Array.from(document.querySelectorAll('[id]'))) {
+                    const text = safeText(element.textContent);
+                    if (text && text.length <= 200) spans[element.id] = text;
+                }
+                return {
+                    url: location.href,
+                    title: document.title,
+                    scrollY: Math.round(window.scrollY || document.documentElement.scrollTop || 0),
+                    active: {
+                        id: document.activeElement?.id || null,
+                        tag: (document.activeElement?.tagName || '').toLowerCase() || null,
+                    },
+                    inputs: Array.from(document.querySelectorAll('input, textarea')).slice(0, 20).map(inputState),
+                    selects: Array.from(document.querySelectorAll('select')).slice(0, 20).map(selectState),
+                    spans,
+                    scrollables,
+                    iframeTexts,
+                    cursorTransform: cursor ? String(cursor.style.transform || '') : null,
+                    text: safeText(document.body?.innerText || '').slice(0, 4000),
+                };
+            }"""
+        )
 
     async def scroll(self, direction: str, amount: int):
         await self._input_controller_for_page().scroll(direction, amount)

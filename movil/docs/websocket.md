@@ -20,8 +20,10 @@ Flutter ── WSS ──> Relay autenticado ── canal seguro ──> Desktop
 ## Reglas de implementación
 
 - Usar `wss` en relay; `ws` solo para el extremo local del túnel.
+- El cliente no envía heartbeats de aplicación ni frames Ping propios; mantiene el socket WSS abierto y reconecta si el transporte detecta un cierre.
 - Aplicar timeout de handshake y límite de tamaño del frame.
 - Validar JSON como objeto antes de decodificar el envelope.
 - No reconectar acciones mutantes automáticamente.
 - Separar timeout de conexión, timeout de request y timeout de tarea.
 - Cerrar el stream al cerrar sesión, cambiar de destino o revocar pairing.
+- La pantalla móvil ofrece un informe copiable de fases, errores y cierres del WebSocket, incluidos su código y motivo saneado; nunca debe incluir credenciales, QR ni la URL completa.

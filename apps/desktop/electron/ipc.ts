@@ -1,13 +1,27 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import type { ChildProcessWithoutNullStreams } from 'child_process'
+import { randomUUID } from 'crypto'
+import fs from 'fs/promises'
+import os from 'os'
+import path from 'path'
 import WebSocket from 'ws'
+import { isLateAgentResponse } from './agent-message-guards'
 import type { BrowserPageSnapshot } from './browser-extension-bridge'
+import {
+  getAvailableDeveloperTerminalShells,
+  startDeveloperTerminalProcess,
+  type DeveloperTerminalShell,
+} from './developer-terminal'
 import { websocketAuthHeaders } from './websocket-auth'
 import {
   getLastGestureWindowToClose,
   getNextGestureWindowToOpen,
   type GestureWindowId,
 } from './gesture-window-sequence'
-
+import {
+  getElevationStatus,
+  launchElevatedInstance,
+} from './windows-elevation'
 interface AgentMessage {
   type: string
   payload: Record<string, unknown>
@@ -25,6 +39,65 @@ const RECONNECT_DELAY_MS = 3000
 const MOBILE_DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{20,64}$/
 const CONFIRMATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const MOBILE_CONFIRMATION_TTL_MS = 5 * 60 * 1000
+const VOICE_SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/
+type MobileDesktopControlType =
+  | 'DESKTOP_STREAM_START'
+  | 'DESKTOP_STREAM_STOP'
+  | 'REMOTE_CONTROL_MOUSE'
+  | 'REMOTE_CONTROL_KEYBOARD'
+
+const MOBILE_REMOTE_MOUSE_ACTIONS = new Set([
+  'move',
+  'click',
+  'double_click',
+  'right_click',
+  'drag',
+  'scroll',
+])
+const MOBILE_REMOTE_MOUSE_BUTTONS = new Set(['left', 'middle', 'right'])
+const MOBILE_REMOTE_KEYBOARD_KEYS = new Set([
+  'enter',
+  'tab',
+  'esc',
+  'backspace',
+  'space',
+  'up',
+  'down',
+  'left',
+  'right',
+  'home',
+  'end',
+  'delete',
+  'return',
+])
+const MOBILE_VOICE_TYPES = new Set([
+  'VOICE_SESSION_START',
+  'VOICE_SESSION_STOP',
+  'VOICE_AUDIO_CHUNK',
+  'VOICE_RECORDING_START',
+  'VOICE_RECORDING_STOP',
+  'VOICE_INTERRUPT',
+  'VOICE_CONFIRMATION',
+  'VOICE_CONFIRMATION_TEXT',
+  'VOICE_MUTE',
+  'VOICE_UNMUTE',
+  'VOICE_PLAYBACK_PROGRESS',
+  'VOICE_PLAYBACK_DONE',
+  'VOICE_PING',
+])
+const DEVELOPER_TERMINAL_SHELLS: DeveloperTerminalShell[] = ['powershell', 'cmd', 'bash']
+const MAX_TERMINAL_INPUT_BYTES = 64 * 1024
+
+interface DeveloperTerminalSession {
+  id: string
+  owner: Electron.WebContents
+  process: ChildProcessWithoutNullStreams
+}
+
+function isDeveloperTerminalShell(value: unknown): value is DeveloperTerminalShell {
+  return typeof value === 'string'
+    && DEVELOPER_TERMINAL_SHELLS.includes(value as DeveloperTerminalShell)
+}
 
 export class IPCBridge {
   private ws: WebSocket | null = null
@@ -32,6 +105,7 @@ export class IPCBridge {
   private toolboxWindow: BrowserWindow | null = null
   private confirmationWindow: BrowserWindow | null = null
   private agentsWindow: BrowserWindow | null = null
+  private orchestrationWindow: BrowserWindow | null = null
   private activeConfirmationId: string | null = null
   private activeConfirmation: Record<string, unknown> | null = null
   private pendingRequests: Map<string, ResponseResolver> = new Map()
@@ -52,6 +126,7 @@ export class IPCBridge {
     string,
     { deviceId: string; expiresAt: number }
   >()
+  private readonly developerTerminalSessions = new Map<string, DeveloperTerminalSession>()
 
   setToolboxWindow(window: BrowserWindow | null): void {
     this.toolboxWindow = window
@@ -59,6 +134,10 @@ export class IPCBridge {
 
   setAgentsWindow(window: BrowserWindow | null): void {
     this.agentsWindow = window
+  }
+
+  setOrchestrationWindow(window: BrowserWindow | null): void {
+    this.orchestrationWindow = window
   }
 
   setMainWindow(window: BrowserWindow | null): void {
@@ -75,6 +154,9 @@ export class IPCBridge {
     this.toolboxWindow = toolboxWindow
     this.confirmationWindow = confirmationWindow
     this.agentsWindow = agentsWindow
+    toolboxWindow.webContents.once('destroyed', () => {
+      this._closeDeveloperTerminalsForOwner(toolboxWindow.webContents)
+    })
     confirmationWindow.webContents.on('did-finish-load', () => {
       this.sendActiveConfirmation()
     })
@@ -104,12 +186,209 @@ export class IPCBridge {
       )
     })
 
+    // Renderer controls use the agent protocol directly; they must never be
+    // sent through USER_TEXT, where a model could interpret the event name as
+    // a natural-language request.
+    ipcMain.handle('helix:agent-request', async (_event, request: { type?: unknown; payload?: unknown }) => {
+      if (!request || typeof request.type !== 'string' || !request.type.trim()) {
+        throw new TypeError('Agent request type is required.')
+      }
+      return this._request({
+        type: request.type,
+        payload: request.payload && typeof request.payload === 'object'
+          ? request.payload as Record<string, unknown>
+          : {},
+        timestamp: new Date().toISOString(),
+      })
+    })
+
+    ipcMain.handle('helix:get-elevation-status', async (event) => {
+      this._assertToolboxSender(event.sender)
+      return getElevationStatus()
+    })
+
+    ipcMain.handle('helix:relaunch-elevated', async (event) => {
+      this._assertToolboxSender(event.sender)
+      const status = await getElevationStatus()
+      if (status.isElevated) {
+        return { ok: true, alreadyElevated: true }
+      }
+      if (!status.canElevate) {
+        return {
+          ok: false,
+          error: 'El relanzamiento con elevación solo está disponible en Windows.',
+        }
+      }
+
+      const parent = BrowserWindow.fromWebContents(event.sender)
+      const confirmation = await dialog.showMessageBox(parent ?? undefined as unknown as BrowserWindow, {
+        type: 'question',
+        buttons: ['Relanzar como Administrador', 'Cancelar'],
+        defaultId: 0,
+        cancelId: 1,
+        title: 'Permisos de Administrador — HELIX',
+        message: '¿Deseas relanzar HELIX Desktop con permisos elevados de Administrador?',
+        detail: 'Windows mostrará el aviso de Control de Cuentas de Usuario (UAC) para confirmar. La sesión actual se cerrará al abrirse la instancia elevada.',
+      })
+      if (confirmation.response !== 0) {
+        return { ok: false, cancelled: true }
+      }
+
+      const args = app.isPackaged ? process.argv.slice(1) : [app.getAppPath(), ...process.argv.slice(2)]
+      const launched = await launchElevatedInstance(process.execPath, args, process.cwd())
+      if (launched.ok) {
+        setTimeout(() => app.quit(), 150)
+      }
+      return launched
+    })
+
+    ipcMain.handle('helix:developer-terminal-status', (event) => {
+      this._assertToolboxSender(event.sender)
+      const shells = getAvailableDeveloperTerminalShells()
+      return {
+        supported: shells.length > 0,
+        shells,
+        ...(shells.length > 0 ? {} : { reason: 'No supported local shell was found on PATH.' }),
+      }
+    })
+
+    ipcMain.handle('helix:developer-terminal-start', async (event, incoming: unknown) => {
+      this._assertToolboxSender(event.sender)
+      if (!isRecord(incoming) || typeof incoming.project_id !== 'string' || !isDeveloperTerminalShell(incoming.shell)) {
+        throw new TypeError('Terminal startup options are invalid.')
+      }
+      const cols = this._clampTerminalDimension(incoming.cols, 20, 500, 'columns')
+      const rows = this._clampTerminalDimension(incoming.rows, 5, 200, 'rows')
+
+      const settings = await this._request({ type: 'GET_SETTINGS', payload: {} })
+      if (!isRecord(settings) || settings.developer_mode_enabled !== true) {
+        throw new Error('Enable Developer Mode before starting its terminal.')
+      }
+      const registry = await this._request({ type: 'GET_PROJECTS', payload: {} })
+      if (
+        !isRecord(registry)
+        || registry.active_project_id !== incoming.project_id
+        || !Array.isArray(registry.projects)
+      ) {
+        throw new Error('Select the project before starting its terminal.')
+      }
+      const project = registry.projects.find((item) => (
+        isRecord(item)
+        && item.project_id === incoming.project_id
+        && typeof item.root_path === 'string'
+      ))
+      if (!isRecord(project) || typeof project.root_path !== 'string') {
+        throw new Error('The active project is not registered.')
+      }
+      const rootPath = await fs.realpath(project.root_path)
+      const rootStat = await fs.stat(rootPath)
+      if (!rootStat.isDirectory()) throw new Error('The active project root is not a directory.')
+      const ownerSessionCount = [...this.developerTerminalSessions.values()]
+        .filter((session) => session.owner === event.sender)
+        .length
+      if (ownerSessionCount >= 4) throw new Error('Too many local terminal sessions are already open.')
+
+      const homePath = await fs.realpath(os.homedir())
+      const homeStat = await fs.stat(homePath)
+      if (!homeStat.isDirectory()) throw new Error('The current user home directory is not available.')
+      const terminal = startDeveloperTerminalProcess(incoming.shell, homePath, cols, rows)
+      const sessionId = randomUUID()
+      const session: DeveloperTerminalSession = {
+        id: sessionId,
+        owner: event.sender,
+        process: terminal,
+      }
+      this.developerTerminalSessions.set(sessionId, session)
+      let exited = false
+      const sendExit = (exitCode: number | null, signal: string | null) => {
+        if (exited) return
+        exited = true
+        if (this.developerTerminalSessions.get(sessionId) !== session) return
+        this.developerTerminalSessions.delete(sessionId)
+        if (!session.owner.isDestroyed()) {
+          session.owner.send('helix:developer-terminal-exit', {
+            session_id: sessionId,
+            exit_code: exitCode,
+            signal,
+          })
+        }
+      }
+      const sendData = (data: string) => {
+        if (this.developerTerminalSessions.get(sessionId) !== session || session.owner.isDestroyed()) return
+        session.owner.send('helix:developer-terminal-data', { session_id: sessionId, data })
+      }
+      terminal.stdout.setEncoding('utf8')
+      terminal.stderr.setEncoding('utf8')
+      terminal.stdout.on('data', sendData)
+      terminal.stderr.on('data', sendData)
+      terminal.once('error', (error) => {
+        console.error('[DeveloperTerminal] Process failed:', error)
+        sendData('\r\nNo se pudo iniciar la terminal. Revisa la configuración e inténtalo de nuevo.\r\n')
+        sendExit(null, null)
+      })
+      terminal.once('exit', (code, signal) => sendExit(code, signal))
+      return { session_id: sessionId }
+    })
+
+    ipcMain.handle('helix:developer-terminal-write', (event, sessionId: unknown, data: unknown) => {
+      const session = this._getDeveloperTerminalSession(event.sender, sessionId)
+      if (typeof data !== 'string' || Buffer.byteLength(data, 'utf8') > MAX_TERMINAL_INPUT_BYTES) {
+        throw new TypeError('Terminal input must be text no larger than 64 KiB.')
+      }
+      if (!session.process.stdin.writable) throw new Error('The local shell input stream is closed.')
+      session.process.stdin.write(data)
+    })
+
+    ipcMain.handle('helix:developer-terminal-close', (event, sessionId: unknown) => {
+      const session = this._getDeveloperTerminalSession(event.sender, sessionId)
+      this.developerTerminalSessions.delete(session.id)
+      session.process.kill()
+    })
+
     ipcMain.on('helix:cancel-task', (_event, taskId: string) => {
       this._sendToPython({ type: 'TASK_CANCEL', payload: { task_id: taskId }, timestamp: new Date().toISOString() })
     })
 
+    ipcMain.on('helix:pause-task', (_event, taskId: string) => {
+      this._sendToPython({ type: 'TASK_PAUSE', payload: { task_id: taskId }, timestamp: new Date().toISOString() })
+    })
+
+    ipcMain.on('helix:resume-task', (_event, taskId: string) => {
+      this._sendToPython({
+        type: 'TASK_RESUME',
+        payload: { task_id: taskId, repeat_interrupted: false, force: false },
+        timestamp: new Date().toISOString(),
+      })
+    })
+
     ipcMain.on('helix:emergency-stop', () => {
       this._sendToPython({ type: 'TASK_CANCEL_ALL', payload: {}, timestamp: new Date().toISOString() })
+    })
+
+    // Computer Use Runtime (renderer/overlay -> Python)
+    ipcMain.handle('helix:computer-runtime-start', async (_event, payload: unknown) => {
+      return this._request({ type: 'COMPUTER_RUNTIME_START', payload: this._runtimePayload(payload) })
+    })
+    ipcMain.handle('helix:computer-runtime-perform', async (_event, payload: unknown) => {
+      return this._request({ type: 'COMPUTER_RUNTIME_PERFORM', payload: this._runtimePayload(payload) })
+    })
+    ipcMain.handle('helix:computer-runtime-cancel', async (_event, payload: unknown) => {
+      return this._request({ type: 'COMPUTER_RUNTIME_CANCEL', payload: this._runtimePayload(payload) })
+    })
+    ipcMain.handle('helix:computer-runtime-stop', async (_event, payload: unknown) => {
+      return this._request({ type: 'COMPUTER_RUNTIME_STOP', payload: this._runtimePayload(payload) })
+    })
+    ipcMain.handle('helix:computer-runtime-status', async () => {
+      return this._request({ type: 'COMPUTER_RUNTIME_STATUS', payload: {} })
+    })
+    ipcMain.handle('helix:computer-runtime-screenshot', async (_event, payload: unknown) => {
+      return this._request({ type: 'COMPUTER_RUNTIME_SCREENSHOT', payload: this._runtimePayload(payload) })
+    })
+    ipcMain.handle('helix:computer-runtime-ocr', async () => {
+      return this._request({ type: 'COMPUTER_RUNTIME_OCR', payload: {} })
+    })
+    ipcMain.handle('helix:computer-runtime-accessibility-tree', async (_event, payload: unknown) => {
+      return this._request({ type: 'COMPUTER_RUNTIME_ACCESSIBILITY_TREE', payload: this._runtimePayload(payload) })
     })
 
     ipcMain.on('helix:confirm-action', (_event, requestId: string) => {
@@ -118,6 +397,16 @@ export class IPCBridge {
 
     ipcMain.on('helix:reject-action', (_event, requestId: string) => {
       this._sendToPython({ type: 'CONFIRMATION_REJECTED', payload: { request_id: requestId }, timestamp: new Date().toISOString() })
+    })
+
+    ipcMain.on('helix:answer-question', (_event, answer: { requestId: string; key: string; text?: string }) => {
+      if (!answer || typeof answer.requestId !== 'string' || typeof answer.key !== 'string') return
+      const text = typeof answer.text === 'string' ? answer.text.slice(0, 4000) : ''
+      this._sendToPython({
+        type: 'USER_QUESTION_ANSWER',
+        payload: { request_id: answer.requestId, key: answer.key, text },
+        timestamp: new Date().toISOString(),
+      })
     })
 
     // Renderer -> Python (request/response via invoke)
@@ -139,6 +428,44 @@ export class IPCBridge {
     ipcMain.handle('helix:get-subagent-status', async () => {
       return this._request({ type: 'GET_SUBAGENT_STATUS', payload: {} }, 30000)
     })
+
+    ipcMain.handle('helix:get-subagent-chat-history', async (_event, profileId: string) => {
+      return this._request({
+        type: 'GET_SUBAGENT_CHAT_HISTORY',
+        payload: { profile_id: profileId },
+      })
+    })
+
+    ipcMain.handle('helix:get-subagent-groups', async () => {
+      return this._request({ type: 'GET_SUBAGENT_GROUPS', payload: {} })
+    })
+
+    ipcMain.handle('helix:get-subagent-group-messages', async (_event, groupId: string) => {
+      return this._request({
+        type: 'GET_SUBAGENT_GROUP_MESSAGES',
+        payload: { group_id: groupId },
+      })
+    })
+
+    ipcMain.handle('helix:create-subagent-group', async (
+      _event,
+      name: string,
+      participants: string[],
+    ) => this._request({
+      type: 'CREATE_SUBAGENT_GROUP',
+      payload: { name, participants },
+    }))
+
+    ipcMain.handle('helix:send-subagent-group-message', async (
+      _event,
+      groupId: string,
+      message: string,
+      attachments: Array<{ name: string; mime_type: string; data_base64: string }>,
+      mentions: string[],
+    ) => this._request({
+      type: 'SEND_SUBAGENT_GROUP_MESSAGE',
+      payload: { group_id: groupId, message, attachments, mentions },
+    }, 1200000))
 
     ipcMain.handle('helix:get-subagent-routing-options', async () => {
       return this._request({ type: 'GET_SUBAGENT_ROUTING_OPTIONS', payload: {} }, 30000)
@@ -172,10 +499,15 @@ export class IPCBridge {
       instructions: string
     }) => this._request({ type: 'UPDATE_SUBAGENT_PROFILE', payload: profile }))
 
-    ipcMain.handle('helix:chat-subagent', async (_event, profileId: string, message: string) => {
+    ipcMain.handle('helix:chat-subagent', async (
+      _event,
+      profileId: string,
+      message: string,
+      attachments: Array<{ name: string; mime_type: string; data_base64: string }> = [],
+    ) => {
       return this._request({
         type: 'CHAT_SUBAGENT',
-        payload: { profile_id: profileId, message },
+        payload: { profile_id: profileId, message, attachments },
       }, 1200000)
     })
 
@@ -265,10 +597,15 @@ export class IPCBridge {
       return result
     })
 
-    ipcMain.handle('helix:test-tts', async (_event, text?: string) => {
+    ipcMain.handle('helix:test-tts', async (_event, payload?: string | { text?: string; provider?: string; voice_id?: string }) => {
+      const payloadObj = typeof payload === 'string'
+        ? { text: payload.trim() || undefined }
+        : typeof payload === 'object' && payload !== null
+        ? payload
+        : {}
       return this._request({
         type: 'TEST_TTS',
-        payload: { text: typeof text === 'string' && text.trim() ? text.trim() : undefined },
+        payload: payloadObj,
       }, 30000)
     })
 
@@ -294,6 +631,25 @@ export class IPCBridge {
       })
     })
 
+    ipcMain.handle('helix:read-project-file', async (_event, projectId: string, relativePath: string) => {
+      return this._request({
+        type: 'READ_PROJECT_FILE',
+        payload: { project_id: projectId, relative_path: relativePath },
+      })
+    })
+
+    ipcMain.handle('helix:write-project-file', async (
+      _event,
+      projectId: string,
+      relativePath: string,
+      content: string,
+    ) => {
+      return this._request({
+        type: 'WRITE_PROJECT_FILE',
+        payload: { project_id: projectId, relative_path: relativePath, content },
+      })
+    })
+
     ipcMain.handle('helix:create-project-entry', async (
       _event,
       projectId: string,
@@ -308,6 +664,10 @@ export class IPCBridge {
           entry_type: entryType,
         },
       })
+    })
+
+    ipcMain.handle('helix:initialize-project', async (_event, projectId: string, template: 'blank' | 'custom' | 'python' | 'node' | 'web') => {
+      return this._request({ type: 'INITIALIZE_PROJECT', payload: { project_id: projectId, template } })
     })
 
     ipcMain.handle('helix:import-project-files', async (event, projectId: string, targetDirectory: string) => {
@@ -416,6 +776,69 @@ export class IPCBridge {
       return this._request({ type: 'VALIDATE_KEY', payload: { provider, slot, key } })
     })
 
+    ipcMain.handle('helix:start-copilot-login', async () => {
+      return this._request({ type: 'START_COPILOT_LOGIN', payload: {} }, 30000)
+    })
+
+    ipcMain.handle('helix:poll-copilot-login', async (_event, deviceCode: string) => {
+      // The agent enforces GitHub's interval server-side, so this call can wait
+      // for a full interval before answering. The authorized path also verifies
+      // the Copilot session and reads the account, which can take longer.
+      return this._request({ type: 'POLL_COPILOT_LOGIN', payload: { device_code: deviceCode } }, 90000)
+    })
+
+    ipcMain.handle('helix:get-keyless-provider-status', async () => {
+      // Probes every provider in parallel with per-provider timeouts.
+      return this._request({ type: 'GET_KEYLESS_PROVIDER_STATUS', payload: {} }, 90000)
+    })
+
+    ipcMain.handle('helix:disconnect-keyless-provider', async (_event, providerId: string, target?: string) => {
+      return this._request(
+        { type: 'DISCONNECT_KEYLESS_PROVIDER', payload: { provider_id: providerId, target } },
+        60000,
+      )
+    })
+
+    ipcMain.handle('helix:save-codex-auth', async (_event, token: string) => {
+      return this._request({ type: 'SAVE_CODEX_AUTH', payload: { token } }, 30000)
+    })
+
+    ipcMain.handle('helix:connect-codex-desktop', async () => {
+      // May refresh an expired Codex token over the network.
+      return this._request({ type: 'CONNECT_CODEX_DESKTOP', payload: {} }, 45000)
+    })
+
+    ipcMain.handle('helix:refresh-codex-desktop-token', async () => {
+      return this._request({ type: 'REFRESH_CODEX_DESKTOP_TOKEN', payload: {} }, 45000)
+    })
+
+    ipcMain.handle('helix:start-opencode-server', async () => {
+      return this._request({ type: 'START_OPENCODE_SERVER', payload: {} }, 90000)
+    })
+
+    ipcMain.handle('helix:stop-opencode-server', async () => {
+      return this._request({ type: 'STOP_OPENCODE_SERVER', payload: {} }, 75000)
+    })
+
+    ipcMain.handle('helix:get-opencode-pairing-link', async () => {
+      return this._request({ type: 'GET_OPENCODE_PAIRING_LINK', payload: {} }, 75000)
+    })
+
+    ipcMain.handle('helix:connect-antigravity', async () => {
+      return this._request({ type: 'CONNECT_ANTIGRAVITY', payload: {} }, 20000)
+    })
+
+    ipcMain.handle('helix:save-copilot-token', async (_event, token: string) => {
+      return this._request({ type: 'SAVE_COPILOT_TOKEN', payload: { token } }, 45000)
+    })
+
+    ipcMain.handle('helix:refresh-keyless-models', async (_event, providerId?: string) => {
+      return this._request(
+        { type: 'REFRESH_KEYLESS_MODELS', payload: { provider_id: providerId } },
+        30000,
+      )
+    })
+
     ipcMain.handle('helix:get-skills', async () => {
       return this._request({ type: 'GET_SKILLS', payload: {} })
     })
@@ -452,12 +875,25 @@ export class IPCBridge {
       return this._request({ type: 'SAVE_WORKFLOW', payload: { workflow } })
     })
 
+    ipcMain.handle('helix:save-workflow-skill', async (_event, id: string, triggers?: string[]) => {
+      return this._request({ type: 'SAVE_WORKFLOW_SKILL', payload: { id, triggers } })
+    })
+
     ipcMain.handle('helix:delete-workflow', async (_event, id: string) => {
       return this._request({ type: 'DELETE_WORKFLOW', payload: { id } })
     })
 
     ipcMain.handle('helix:run-workflow', async (_event, id: string, input: string) => {
       return this._request({ type: 'RUN_WORKFLOW', payload: { id, input } })
+    })
+
+    ipcMain.handle('helix:voice-send', (_event, message: { type: string; payload: Record<string, unknown> }) => {
+      if (!message || typeof message.type !== 'string') return false
+      return this._sendToPython({
+        type: message.type,
+        payload: message.payload || {},
+        timestamp: new Date().toISOString(),
+      })
     })
   }
 
@@ -490,18 +926,171 @@ export class IPCBridge {
     this.agentEventHandler = handler
   }
 
-  sendMobileUserText(deviceId: string, text: string): boolean {
+  sendMobileUserText(
+    deviceId: string,
+    text: string,
+    conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }>,
+    mobileShellCommand = false,
+  ): boolean {
     if (!MOBILE_DEVICE_ID_PATTERN.test(deviceId) || !text.trim() || text.length > 50_000) {
       throw new TypeError('Mobile message is invalid.')
+    }
+    if (
+      !Array.isArray(conversationHistory)
+      || conversationHistory.length > 40
+      || conversationHistory.some((message) => (
+        !message
+        || !['user', 'assistant'].includes(message.role)
+        || typeof message.content !== 'string'
+        || message.content.length > 4000
+      ))
+      || conversationHistory.reduce((total, message) => total + message.content.length, 0) > 40_000
+      || typeof mobileShellCommand !== 'boolean'
+    ) {
+      throw new TypeError('Mobile conversation context is invalid.')
     }
     return this._sendToPython({
       type: 'USER_TEXT',
       payload: {
         text,
         conversation_id: `mobile_${deviceId}`,
-        conversation_history: [],
+        conversation_history: conversationHistory,
         input_source: 'mobile',
         source_device_id: deviceId,
+        ...(mobileShellCommand ? { mobile_shell_command: true } : {}),
+      },
+      timestamp: new Date().toISOString(),
+    })
+  }
+
+  sendMobileQuestionAnswer(
+    deviceId: string,
+    requestId: string,
+    key: string,
+    text: string,
+  ): boolean {
+    if (
+      !MOBILE_DEVICE_ID_PATTERN.test(deviceId)
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)
+      || !/^[a-z]$/.test(key)
+      || typeof text !== 'string'
+      || text.length > 4000
+    ) {
+      throw new TypeError('Mobile question answer is invalid.')
+    }
+    return this._sendToPython({
+      type: 'USER_QUESTION_ANSWER',
+      payload: {
+        request_id: requestId,
+        key,
+        text,
+        answered_by: 'mobile',
+        conversation_id: `mobile_${deviceId}`,
+        source_device_id: deviceId,
+      },
+      timestamp: new Date().toISOString(),
+    })
+  }
+
+  sendMobileDesktopControl(
+    deviceId: string,
+    type: MobileDesktopControlType,
+    payload: Record<string, unknown>,
+  ): boolean {
+    if (!MOBILE_DEVICE_ID_PATTERN.test(deviceId) || !isRecord(payload)) {
+      throw new TypeError('Mobile desktop-control message is invalid.')
+    }
+
+    let safePayload: Record<string, unknown>
+    if (type === 'DESKTOP_STREAM_START') {
+      const fps = payload.fps
+      if (typeof fps !== 'number' || !Number.isInteger(fps) || fps < 1 || fps > 30) {
+        throw new TypeError('Mobile desktop-stream frame rate is invalid.')
+      }
+      safePayload = { fps, source_device_id: deviceId }
+    } else if (type === 'DESKTOP_STREAM_STOP') {
+      safePayload = { source_device_id: deviceId }
+    } else if (type === 'REMOTE_CONTROL_MOUSE') {
+      const { action, x_ratio: xRatio, y_ratio: yRatio } = payload
+      const button = payload.button
+      const amount = payload.amount
+      if (
+        typeof action !== 'string'
+        || !MOBILE_REMOTE_MOUSE_ACTIONS.has(action)
+        || typeof xRatio !== 'number'
+        || !Number.isFinite(xRatio)
+        || xRatio < 0
+        || xRatio > 1
+        || typeof yRatio !== 'number'
+        || !Number.isFinite(yRatio)
+        || yRatio < 0
+        || yRatio > 1
+        || (button !== undefined
+          && (typeof button !== 'string' || !MOBILE_REMOTE_MOUSE_BUTTONS.has(button)))
+        || (amount !== undefined
+          && (typeof amount !== 'number'
+            || !Number.isInteger(amount)
+            || amount < -10
+            || amount > 10))
+      ) {
+        throw new TypeError('Mobile remote mouse input is invalid.')
+      }
+      safePayload = {
+        action,
+        x_ratio: xRatio,
+        y_ratio: yRatio,
+        source_device_id: deviceId,
+        ...(typeof button === 'string' ? { button } : {}),
+        ...(typeof amount === 'number' ? { amount } : {}),
+      }
+    } else if (type === 'REMOTE_CONTROL_KEYBOARD') {
+      const text = payload.text
+      const key = payload.key
+      if (
+        (typeof text === 'string' && (text.length === 0 || text.length > 1000))
+        || (typeof key === 'string' && !MOBILE_REMOTE_KEYBOARD_KEYS.has(key.toLowerCase().trim()))
+        || (text !== undefined && typeof text !== 'string')
+        || (key !== undefined && typeof key !== 'string')
+        || ((text === undefined) === (key === undefined))
+      ) {
+        throw new TypeError('Mobile remote keyboard input is invalid.')
+      }
+      safePayload = {
+        source_device_id: deviceId,
+        ...(typeof text === 'string' ? { text } : {}),
+        ...(typeof key === 'string' ? { key: key.toLowerCase().trim() } : {}),
+      }
+    } else {
+      throw new TypeError('Mobile desktop-control type is unsupported.')
+    }
+
+    return this._sendToPython({
+      type,
+      payload: safePayload,
+      timestamp: new Date().toISOString(),
+    })
+  }
+
+  sendMobileVoiceMessage(
+    deviceId: string,
+    voiceType: string,
+    payload: Record<string, unknown>,
+  ): boolean {
+    if (
+      !MOBILE_DEVICE_ID_PATTERN.test(deviceId)
+      || !MOBILE_VOICE_TYPES.has(voiceType)
+      || !isRecord(payload)
+      || typeof payload.session_id !== 'string'
+      || !VOICE_SESSION_ID_PATTERN.test(payload.session_id)
+    ) {
+      throw new TypeError('Mobile voice message is invalid.')
+    }
+    return this._sendToPython({
+      type: voiceType,
+      payload: {
+        ...payload,
+        source_device_id: deviceId,
+        input_source: 'mobile',
       },
       timestamp: new Date().toISOString(),
     })
@@ -524,6 +1113,96 @@ export class IPCBridge {
       }
       return [{ name, description: description.slice(0, 500) }]
     }).slice(0, 256)
+  }
+
+  async getMobileKeylessModels(): Promise<Array<{
+    id: string
+    provider: string
+    display_name: string
+    capabilities?: { cost_tier?: string }
+  }>> {
+    const [response, providerResponse] = await Promise.all([
+      this._request({ type: 'GET_MODELS', payload: {} }),
+      this._request({ type: 'GET_PROVIDERS', payload: {} }),
+    ])
+    if (!Array.isArray(response)) {
+      throw new Error('HELIX Desktop returned an invalid model list.')
+    }
+    const keylessProviders = new Set([
+      'copilot',
+      'opencode',
+      'claude_code',
+      'openai_codex',
+      'antigravity',
+    ])
+    const models = response.flatMap((model) => {
+      if (!isRecord(model)) return []
+      const { id, provider, display_name: displayName, capabilities } = model
+      if (
+        typeof id !== 'string'
+        || id.length === 0
+        || id.length > 120
+        || typeof provider !== 'string'
+        || !keylessProviders.has(provider)
+      ) {
+        return []
+      }
+      const costTier = isRecord(capabilities) ? capabilities.cost_tier : undefined
+      return [{
+        id,
+        provider,
+        display_name: typeof displayName === 'string'
+          ? displayName.slice(0, 120)
+          : id,
+        ...(typeof costTier === 'string'
+          ? { capabilities: { cost_tier: costTier.slice(0, 40) } }
+          : {}),
+      }]
+    }).slice(0, 200)
+    const copilotAvailable = Array.isArray(providerResponse)
+      && providerResponse.some((provider) =>
+        isRecord(provider)
+        && provider.id === 'copilot'
+        && provider.configured === true
+      )
+    if (
+      copilotAvailable
+      && !models.some((model) => model.provider === 'copilot')
+    ) {
+      models.push({
+        id: 'copilot-auto',
+        provider: 'copilot',
+        display_name: 'Copilot Auto',
+      })
+    }
+    return models
+  }
+
+  async selectMobileKeylessModel(modelId: string, providerId: string): Promise<void> {
+    if (
+      typeof modelId !== 'string'
+      || modelId.length === 0
+      || modelId.length > 120
+      || typeof providerId !== 'string'
+      || !['copilot', 'opencode', 'claude_code', 'openai_codex', 'antigravity'].includes(providerId)
+    ) {
+      throw new TypeError('Mobile keyless model selection is invalid.')
+    }
+    const availableModels = await this.getMobileKeylessModels()
+    if (!availableModels.some((model) =>
+      model.id === modelId && model.provider === providerId
+    )) {
+      throw new Error('The selected keyless model is not available on Desktop.')
+    }
+    await this._request({
+      type: 'SAVE_SETTINGS',
+      payload: {
+        settings: {
+          default_model: modelId,
+          preferred_provider: providerId,
+        },
+      },
+    })
   }
 
   async queryMobileSubagent(
@@ -677,6 +1356,17 @@ export class IPCBridge {
     this._sendToPython({ type: 'TASK_CANCEL_ALL', payload: {}, timestamp: new Date().toISOString() })
   }
 
+  cancelTask(taskId: string): void {
+    if (!/^[0-9a-f-]{36}$/i.test(taskId)) {
+      throw new TypeError('Desktop task identifier is invalid.')
+    }
+    this._sendToPython({
+      type: 'TASK_CANCEL',
+      payload: { task_id: taskId },
+      timestamp: new Date().toISOString(),
+    })
+  }
+
   sendBrowserPageUpdate(snapshot: BrowserPageSnapshot): boolean {
     return this._sendToPython({
       type: 'BROWSER_PAGE_UPDATE',
@@ -702,7 +1392,11 @@ export class IPCBridge {
     })
   }
 
-  close(): void {
+  async close(): Promise<void> {
+    for (const session of this.developerTerminalSessions.values()) {
+      this.developerTerminalSessions.delete(session.id)
+      session.process.kill()
+    }
     for (const timeout of this.requestTimeouts.values()) clearTimeout(timeout)
     this.requestTimeouts.clear()
     this.requestDeadlines.clear()
@@ -718,6 +1412,35 @@ export class IPCBridge {
     this.ws = null
     ws?.removeAllListeners()
     ws?.close()
+  }
+
+  private _assertToolboxSender(sender: Electron.WebContents): void {
+    if (sender !== this.toolboxWindow?.webContents || sender.isDestroyed()) {
+      throw new Error('This operation is only available from the HELIX Toolbox.')
+    }
+  }
+
+  private _getDeveloperTerminalSession(sender: Electron.WebContents, sessionId: unknown): DeveloperTerminalSession {
+    this._assertToolboxSender(sender)
+    if (typeof sessionId !== 'string') throw new TypeError('Terminal session ID is invalid.')
+    const session = this.developerTerminalSessions.get(sessionId)
+    if (!session || session.owner !== sender) throw new Error('Terminal session is unavailable.')
+    return session
+  }
+
+  private _clampTerminalDimension(value: unknown, minimum: number, maximum: number, label: string): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new TypeError(`Terminal ${label} must be a finite number.`)
+    }
+    return Math.max(minimum, Math.min(maximum, Math.floor(value)))
+  }
+
+  private _closeDeveloperTerminalsForOwner(owner: Electron.WebContents): void {
+    for (const session of this.developerTerminalSessions.values()) {
+      if (session.owner !== owner) continue
+      this.developerTerminalSessions.delete(session.id)
+      session.process.kill()
+    }
   }
 
   private _connect(): Promise<void> {
@@ -782,6 +1505,12 @@ export class IPCBridge {
               return
             }
 
+            if (isLateAgentResponse(message)) {
+              // The renderer already expired this request; Python's answer is
+              // not an event and must not reach the event handler or renderer.
+              return
+            }
+
             if (message.type === 'window_action') {
               this._handleWindowAction(message.payload)
               return
@@ -839,6 +1568,21 @@ export class IPCBridge {
         this._scheduleReconnect()
       }
     }, RECONNECT_DELAY_MS)
+  }
+
+  private _runtimePayload(value: unknown): Record<string, unknown> {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+    const payload = { ...(value as Record<string, unknown>) }
+    delete payload.request_id
+    return payload
+  }
+
+  sendComputerRuntimeCommand(type: string, payload: Record<string, unknown> = {}): boolean {
+    return this._sendToPython({
+      type,
+      payload: this._runtimePayload(payload),
+      timestamp: new Date().toISOString(),
+    })
   }
 
   private _sendToPython(message: AgentMessage): boolean {
@@ -936,6 +1680,11 @@ export class IPCBridge {
   }
 
   private _forwardToRenderer(message: AgentMessage): void {
+    if (typeof message.type === 'string' && message.type.startsWith('VOICE_')) {
+      this._sendToAll('helix:voice-event', message)
+      return
+    }
+
     const typeMap: Record<string, string> = {
       'agent_message': 'helix:agent-message',
       'task_update': 'helix:task-update',
@@ -943,10 +1692,16 @@ export class IPCBridge {
       'fallback_event': 'helix:fallback-event',
       'confirmation_request': 'helix:confirmation-request',
       'confirmation_resolved': 'helix:confirmation-resolved',
+      'user_question': 'helix:user-question',
+      'user_question_resolved': 'helix:user-question-resolved',
+      'subagent_direct_message': 'helix:subagent_direct_message',
       'error': 'helix:error',
       'provider_update': 'helix:provider-update',
       'model_update': 'helix:model-update',
-      'hand_landmarks': 'helix:hand-landmarks'
+      'hand_landmarks': 'helix:hand-landmarks',
+      'desktop_frame': 'helix:desktop-frame',
+      'computer_runtime': 'helix:computer-runtime-event',
+      'tool_routing_kpi': 'helix:tool-routing-kpi',
     }
 
     const channel = typeMap[message.type] ?? `helix:${message.type}`
@@ -972,26 +1727,25 @@ export class IPCBridge {
       }
       this.activeConfirmation = message.payload
       this.activeConfirmationId = typeof message.payload.id === 'string' ? message.payload.id : null
-      this._sendToAll(channel, message.payload)
-      this.sendActiveConfirmation()
       const floatingWindowVisible = this.mainWindow
         && !this.mainWindow.isDestroyed()
         && this.mainWindow.isVisible()
       const toolboxWindowVisible = this.toolboxWindow
         && !this.toolboxWindow.isDestroyed()
         && this.toolboxWindow.isVisible()
+      const dedicatedWindowAvailable = this.confirmationWindow
+        && !this.confirmationWindow.isDestroyed()
+      // A confirmation is shown on exactly one surface. Broadcasting it to
+      // the floating UI and the dedicated toast at the same time made the
+      // user answer the same permission twice.
       if (
-        !floatingWindowVisible
-        && this.confirmationWindow
-        && !this.confirmationWindow.isDestroyed()
+        dedicatedWindowAvailable
+        && (!floatingWindowVisible || toolboxWindowVisible)
       ) {
-        this.confirmationWindow.showInactive()
-      } else if (
-        toolboxWindowVisible
-        && this.confirmationWindow
-        && !this.confirmationWindow.isDestroyed()
-      ) {
-        this.confirmationWindow.showInactive()
+        this.sendActiveConfirmation()
+        this.confirmationWindow?.showInactive()
+      } else {
+        this._sendToAll(channel, message.payload)
       }
       return
     }
@@ -1095,6 +1849,9 @@ export class IPCBridge {
     }
     if (this.agentsWindow && !this.agentsWindow.isDestroyed()) {
       this.agentsWindow.webContents.send(channel, data)
+    }
+    if (this.orchestrationWindow && !this.orchestrationWindow.isDestroyed()) {
+      this.orchestrationWindow.webContents.send(channel, data)
     }
   }
 }

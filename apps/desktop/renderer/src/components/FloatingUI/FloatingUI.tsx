@@ -5,6 +5,7 @@ import { playConfiguredSound } from '../../lib/soundEffects'
 import { HelixLogo } from '../HelixLogo/HelixLogo'
 import MessageBubble from './MessageBubble'
 import ConfirmationPrompt from './ConfirmationPrompt'
+import QuestionCard from './QuestionCard'
 import TaskStatusBar from './TaskStatusBar'
 import ModelFallbackBar from './ModelFallbackBar'
 import { toggleSummaryExpanded } from './taskExecutionSummary'
@@ -30,9 +31,55 @@ import type {
   WorkflowDefinition,
 } from '../../types/global'
 import ModelSelectorDropdown from './ModelSelectorDropdown'
+import { LiveVoice } from '../LiveVoice/LiveVoice'
+import { NormalAudioButton } from '../NormalAudio/NormalAudioButton'
+import { SubagentAvatar } from '../AgentPanel/SubagentAvatar'
 import './FloatingUI.css'
 
+function AtomIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+      <ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(30 12 12)" />
+      <ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(-30 12 12)" />
+      <ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(90 12 12)" />
+    </svg>
+  )
+}
+
+function ChevronDownIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="6 9 12 15 18 9" />
+    </svg>
+  )
+}
+
 export default function FloatingUI() {
+  const [isLiveVoiceOpen, setIsLiveVoiceOpen] = useState(false)
+  const [isLiveVoiceSuppressed, setIsLiveVoiceSuppressed] = useState(false)
   const {
     settings: voiceSettings,
     isLoading: isVoiceSettingsLoading,
@@ -44,9 +91,9 @@ export default function FloatingUI() {
   const tasksWithErrorSoundRef = useRef(new Set<string>())
   const {
     messages, conversationHistory, conversationHistoryError, conversationId, isLoading, tasks, agentUpdates, agentStatus, currentModel, currentProvider,
-    taskCount, pendingConfirmation, fallbackEvent, browserProgress, browserFrame,
+    taskCount, pendingConfirmation, pendingQuestion, fallbackEvent, browserProgress, browserFrame,
     sendMessage, selectConversation, deleteConversation, startNewConversation,
-    cancelTask, confirmAction, rejectAction, dismissFallback
+    cancelTask, pauseTask, resumeTask, confirmAction, rejectAction, answerQuestion, dismissFallback
   } = useAgent({
     persistConversation: true,
     onTaskUpdate: (task) => {
@@ -84,6 +131,8 @@ export default function FloatingUI() {
   const [voiceSettingsReady, setVoiceSettingsReady] = useState(false)
   const [isVoiceCapturing, setIsVoiceCapturing] = useState(false)
   const [showTaskSummary, setShowTaskSummary] = useState(false)
+  const [showThoughtProgress, setShowThoughtProgress] = useState(false)
+  const [pinnedThoughtTaskId, setPinnedThoughtTaskId] = useState<string | null>(null)
   const [showConversationHistory, setShowConversationHistory] = useState(false)
   const [skills, setSkills] = useState<SkillSummary[]>([])
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([])
@@ -98,12 +147,30 @@ export default function FloatingUI() {
   const inputHighlightRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [attachments, setAttachments] = useState<ChatAttachment[]>([])
+  const [showSessionInfo, setShowSessionInfo] = useState(false)
+  const [providerUsageSummary, setProviderUsageSummary] = useState<string>('Disponible')
+  const [goalModeActive, setGoalModeActive] = useState(false)
   const suppressedMode = voiceSettings.floating_ui_mode === 'suppressed'
 
   useEffect(() => {
-    document.body.classList.toggle('floating-ui-transparent', suppressedMode)
+    document.body.classList.toggle(
+      'floating-ui-transparent',
+      suppressedMode || isLiveVoiceSuppressed,
+    )
     return () => document.body.classList.remove('floating-ui-transparent')
-  }, [suppressedMode])
+  }, [suppressedMode, isLiveVoiceSuppressed])
+
+  const setLiveVoiceSuppressed = async (suppressed: boolean) => {
+    try {
+      const applied = await window.helix?.setLiveVoiceMode?.(true, suppressed)
+      if (!applied) {
+        throw new Error('The Live Voice window mode was not applied.')
+      }
+      setIsLiveVoiceSuppressed(suppressed)
+    } catch (error) {
+      console.error('[FloatingUI] Failed to change Live Voice window mode:', error)
+    }
+  }
 
   useEffect(() => {
     if (!window.helix?.setFloatingWindowMode) return
@@ -157,6 +224,57 @@ export default function FloatingUI() {
     return () => observer.disconnect()
   }, [])
 
+  useEffect(() => {
+    if (!showSessionInfo) return
+    let cancelled = false
+    void window.helix?.getProviders?.().then((providers) => {
+      if (cancelled || !Array.isArray(providers)) return
+      const activeId = currentProvider || voiceSettings.preferred_provider || ''
+      const match = providers.find((p) => p.id === activeId) || providers.find((p) => p.configured)
+      if (!match) return
+      const keys = Array.isArray(match.keys) ? match.keys : []
+      const configured = keys.filter((k) => k.configured)
+      const healthy = configured.filter((k) => k.health === 'healthy')
+      setProviderUsageSummary(
+        configured.length > 0
+          ? `${healthy.length}/${configured.length} claves activas`
+          : `${match.models_available ?? 0} modelos disponibles`,
+      )
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [showSessionInfo, currentProvider, voiceSettings.preferred_provider])
+
+  useEffect(() => {
+    if (!goalModeActive) return
+    const activeGoalTask = tasks.find((t) => t.status === 'running' || t.status === 'paused')
+    if (!activeGoalTask && !isLoading) {
+      setGoalModeActive(false)
+      return
+    }
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      const inEditable = Boolean(
+        target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable),
+      )
+      if (event.key === 'Escape' && activeGoalTask) {
+        event.preventDefault()
+        cancelTask(activeGoalTask.id)
+        setGoalModeActive(false)
+        return
+      }
+      if ((event.key === 'k' || event.key === 'K') && !inEditable && activeGoalTask) {
+        event.preventDefault()
+        if (activeGoalTask.status === 'paused') {
+          resumeTask(activeGoalTask.id)
+        } else {
+          pauseTask(activeGoalTask.id)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [goalModeActive, tasks, isLoading, cancelTask, pauseTask, resumeTask])
+
   // Listen for show-tasks event from main process
   useEffect(() => {
     const cleanup = window.helix?.onShowTasks(() => setShowTaskSummary(true))
@@ -164,58 +282,18 @@ export default function FloatingUI() {
   }, [])
 
   useEffect(() => {
-    let active = true
-    void window.helix.getSkills().then((availableSkills) => {
-      if (!active) return
-      setSkills(availableSkills)
-    }).catch((error: unknown) => {
-      console.error('[FloatingUI] Failed to load skill suggestions:', error)
-    })
-    return () => {
-      active = false
-    }
-  }, [])
-
-  useEffect(() => {
-    let active = true
-    void window.helix.getWorkflows().then((availableWorkflows) => {
-      if (active) setWorkflows(availableWorkflows)
-    }).catch((error: unknown) => {
-      console.error('[FloatingUI] Failed to load workflow mentions:', error)
-    })
-    return () => {
-      active = false
-    }
-  }, [])
-
-  useEffect(() => {
-    if (activeMention?.trigger !== '%') return
-    let active = true
+    if (!activeMention || !['@', '/', '#'].includes(activeMention.trigger)) return
     const timeout = window.setTimeout(() => {
-      void window.helix.getWorkflows().then((availableWorkflows) => {
-        if (active) setWorkflows(availableWorkflows)
-      }).catch((error: unknown) => {
-        console.error('[FloatingUI] Failed to refresh workflow suggestions:', error)
+      const request = activeMention.trigger === '@'
+        ? window.helix.getSkills().then(setSkills)
+        : activeMention.trigger === '/'
+          ? window.helix.getWorkflows().then(setWorkflows)
+          : window.helix.getMcpServers().then(setMcpServers)
+      void request.catch((error: unknown) => {
+        console.error('[FloatingUI] Failed to refresh mention suggestions:', error)
       })
     }, 200)
     return () => {
-      active = false
-      window.clearTimeout(timeout)
-    }
-  }, [activeMention?.trigger, activeMention?.query])
-
-  useEffect(() => {
-    if (activeMention?.trigger !== '/') return
-    let active = true
-    const timeout = window.setTimeout(() => {
-      void window.helix.getMcpServers().then((servers) => {
-        if (active) setMcpServers(servers)
-      }).catch((error: unknown) => {
-        console.error('[FloatingUI] Failed to load MCP server suggestions:', error)
-      })
-    }, 200)
-    return () => {
-      active = false
       window.clearTimeout(timeout)
     }
   }, [activeMention?.trigger, activeMention?.query])
@@ -227,19 +305,29 @@ export default function FloatingUI() {
       description: skill.description,
     })),
     ...mcpServers
-      .filter((server) => server.enabled && server.status === 'connected')
+      .filter((server) => server.enabled !== false)
       .map((server) => ({
-        trigger: '/' as const,
+        trigger: '#' as const,
         name: server.name,
         description: `MCP server · ${server.tool_count} tools`,
       })),
     ...workflows.map((workflow) => ({
-      trigger: '%' as const,
+        trigger: '/' as const,
       name: workflow.id,
       description: workflow.description || workflow.name,
     })),
   ]
   const filteredMentionOptions = filterMentionOptions(mentionOptions, activeMention)
+
+  // La recarga asíncrona de workflows/MCP puede encoger la lista filtrada y dejar el índice
+  // guardado fuera de rango: se acota para que la opción resaltada y el teclado sigan
+  // coherentes (el guardado de la selección ya está protegido en handleKeyDown).
+  useEffect(() => {
+    setSelectedMentionIndex((current) => (
+      current < filteredMentionOptions.length ? current : 0
+    ))
+  }, [filteredMentionOptions.length])
+
   const inputSegments = splitSkillMentions(
     inputText,
     skills.map((skill) => skill.name),
@@ -259,6 +347,11 @@ export default function FloatingUI() {
   const handleSend = () => {
     const text = inputText.trim()
     if ((!text && attachments.length === 0) || isLoading || isReadingAttachments) return
+    if (text.toLowerCase().startsWith('*goal')) {
+      setGoalModeActive(true)
+    }
+    setPinnedThoughtTaskId(null)
+    setShowThoughtProgress(false)
     sendMessage(text, attachments)
     setInputText('')
     setAttachments([])
@@ -276,7 +369,7 @@ export default function FloatingUI() {
     })
   }
 
-  const readAttachments = async (files: FileList | null) => {
+  const readAttachments = async (files: FileList | File[] | null) => {
     if (!files) return
     const incoming = Array.from(files)
     const validationError = validateAttachmentSelection(
@@ -329,6 +422,23 @@ export default function FloatingUI() {
     }
   }
 
+  const handleInputPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const imageFiles = Array.from(event.clipboardData.items)
+      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => Boolean(file))
+    if (imageFiles.length === 0) return
+    event.preventDefault()
+    void readAttachments(imageFiles)
+  }
+
+  const handleInputDrop = (event: React.DragEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(event.dataTransfer.files)
+    if (files.length === 0) return
+    event.preventDefault()
+    void readAttachments(files)
+  }
+
   const updateInput = (value: string, caretPosition: number) => {
     const nextMention = findActiveMention(value, caretPosition)
     setInputText(value)
@@ -372,7 +482,19 @@ export default function FloatingUI() {
     }
     if (action === 'select-mention') {
       e.preventDefault()
-      selectMention(filteredMentionOptions[selectedMentionIndex])
+      // Caso borde: los workflows y los servidores MCP se recargan de forma asíncrona mientras se
+      // teclea, así que la lista filtrada puede encogerse y dejar el índice seleccionado fuera de
+      // rango. Sin esta comprobación, replaceActiveMention recibiría undefined y leería
+      // option.trigger sobre undefined (TypeError) al pulsar Tab/Enter.
+      const mentionOption = filteredMentionOptions[selectedMentionIndex]
+      if (mentionOption) {
+        selectMention(mentionOption)
+      } else {
+        // No hay nada que insertar: se cierra el menú y se reinicia el índice para que el
+        // siguiente Enter envíe el mensaje en lugar de quedar bloqueado.
+        setActiveMention(null)
+        setSelectedMentionIndex(0)
+      }
       return
     }
     if (action === 'dismiss-mentions') {
@@ -415,6 +537,44 @@ export default function FloatingUI() {
     ?? tasks.find((task) => task.status === 'queued')
     ?? tasks.find((task) => task.status === 'paused')
   const activeProgressMessage = getTaskProgressMessage(activeTask, taskClock)
+  const thoughtTask = activeTask
+    ?? tasks.find((task) => task.id === pinnedThoughtTaskId)
+    ?? null
+  const thoughtEvents = thoughtTask ? [
+    ...thoughtTask.execution_summary?.steps?.map((step) => ({
+      id: step.id,
+      kind: step.status === 'failed' ? 'error' : step.status === 'completed' ? 'result' : 'action',
+      text: step.detail || step.label,
+    })) ?? [],
+    ...thoughtTask.execution_summary?.tool_calls?.map((call, index) => ({
+      id: call.id || `tool-${index}`,
+      kind: call.status === 'failed' ? 'error' : 'action',
+      text: call.tool + (call.result_summary ? ` — ${call.result_summary}` : ''),
+    })) ?? [],
+    ...thoughtTask.model_requests?.map((request) => ({
+      id: request.request_id,
+      kind: request.status === 'failed' ? 'error' : request.status === 'succeeded' ? 'result' : 'action',
+      text: request.status === 'failed'
+        ? `Model failed ${request.provider}/${request.model}${request.error ? ` — ${request.error.code}: ${request.error.message}` : ''}`
+        : `${request.status === 'attempting' ? 'Selecting' : 'Selected'} ${request.provider}/${request.model}`,
+    })) ?? [],
+  ].filter((event, index, events) => (
+    events.findIndex((candidate) => candidate.text === event.text) === index
+  )) : []
+
+  const subagents = runningTasks.filter((t) => t.task_type === 'subagent' || t.is_subagent === true)
+  const activeSubagent = (thoughtTask?.task_type === 'subagent' || thoughtTask?.is_subagent === true ? thoughtTask : null)
+    ?? (subagents.length > 0 ? subagents[0] : null)
+  const activeSubagentName = activeSubagent ? (activeSubagent.name || activeSubagent.role || 'subagent') : null
+  const activeSubagentColor = activeSubagent && 'color' in activeSubagent && typeof activeSubagent.color === 'string'
+    ? activeSubagent.color
+    : undefined
+
+  useEffect(() => {
+    if (activeTask?.id) {
+      setPinnedThoughtTaskId(activeTask.id)
+    }
+  }, [activeTask?.id])
 
   useEffect(() => {
     if (!activeTask) return
@@ -424,7 +584,7 @@ export default function FloatingUI() {
   }, [activeTask?.id])
 
   return (
-        <div className={`floating-ui ${suppressedMode ? 'floating-ui--suppressed' : ''}`}>
+        <div className={`floating-ui ${suppressedMode ? 'floating-ui--suppressed' : ''}${isLiveVoiceSuppressed ? ' floating-ui--live-suppressed' : ''}`}>
       {/* ── Header ─────────────────────────────── */}
       <div className="floating-ui__header" style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}>
         <div className="floating-ui__brand">
@@ -450,6 +610,21 @@ export default function FloatingUI() {
               <circle cx="9" cy="8" r="3" />
               <path d="M3.5 19v-1a5.5 5.5 0 0 1 11 0v1" />
               <path d="M16 5.5a3 3 0 0 1 0 5.8M17 14a5 5 0 0 1 3.5 4.8V19" />
+            </svg>
+          </button>
+          <button
+            className="icon-btn"
+            onClick={() => window.helix?.toggleOrchestrationGraph()}
+            title="Mostrar/ocultar grafo de orquestación"
+            aria-label="Mostrar u ocultar grafo de orquestación"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="2.5" />
+              <circle cx="4" cy="5" r="2" />
+              <circle cx="20" cy="6" r="2" />
+              <circle cx="5" cy="20" r="2" />
+              <circle cx="19" cy="19" r="2" />
+              <path d="M10 10 5.5 6.5M14 10l4-2.8M10.5 14l-4 4M13.5 14l3.8 3.5" />
             </svg>
           </button>
           <button
@@ -488,8 +663,70 @@ export default function FloatingUI() {
             settings={voiceSettings}
             onSave={saveSettings}
           />
+          <button
+            type="button"
+            className={`floating-ui__info-btn ${showSessionInfo ? 'active' : ''}`}
+            onClick={() => setShowSessionInfo((prev) => !prev)}
+            title="Información de proveedor, modelo y tokens"
+          >
+            ⓘ
+          </button>
+          {showSessionInfo && (
+            <div className="floating-ui__info-popover">
+              <div className="floating-ui__info-row">
+                <span>Proveedor</span>
+                <strong>{currentProvider || voiceSettings.preferred_provider || 'auto'}</strong>
+              </div>
+              <div className="floating-ui__info-row">
+                <span>Modelo</span>
+                <strong>{currentModel || voiceSettings.default_model || 'auto'}</strong>
+              </div>
+              <div className="floating-ui__info-row">
+                <span>Tokens conv.</span>
+                <strong>~{Math.max(1, Math.round(messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0) / 4))}</strong>
+              </div>
+              <div className="floating-ui__info-row">
+                <span>Uso proveedor</span>
+                <strong>{providerUsageSummary}</strong>
+              </div>
+              <button
+                type="button"
+                className="floating-ui__compact-btn"
+                onClick={() => {
+                  setShowSessionInfo(false)
+                  sendMessage('*compacting', [])
+                }}
+              >
+                Compactar (*compacting)
+              </button>
+            </div>
+          )}
         </div>
         <div className="floating-ui__model-strip-right">
+          {goalModeActive && activeTask && (
+            <span className="floating-ui__goal-pill">
+              *GOAL {activeTask.status === 'paused' ? 'PAUSADO' : 'ACTIVO'}
+              <button
+                type="button"
+                className="floating-ui__goal-action"
+                onClick={() => (activeTask.status === 'paused' ? resumeTask(activeTask.id) : pauseTask(activeTask.id))}
+                title="Pausar/Reanudar (k)"
+              >
+                {activeTask.status === 'paused' ? '▶ k' : '⏸ k'}
+              </button>
+              <button
+                type="button"
+                className="floating-ui__goal-action"
+                onClick={() => {
+                  cancelTask(activeTask.id)
+                  setGoalModeActive(false)
+                }}
+                title="Detener (Esc)"
+              >
+                ■ Esc
+              </button>
+            </span>
+          )}
           <span className="floating-ui__status-pill" title={`Estado de HELIX: ${agentStatus}`}>
             <span className={`status-dot ${statusDotClass}`} />
             <span className="floating-ui__status-text">{agentStatus}</span>
@@ -586,21 +823,92 @@ export default function FloatingUI() {
               agentUpdates={agentUpdates}
             />
           ))}
-          {isLoading && (
-            <div className="message-bubble message-bubble--assistant">
-              <span className="message-progress-label" aria-live="polite">
-                {browserProgress
-                  ? `${browserProgress.status === 'running' ? 'Browser' : `Browser ${browserProgress.status}`}: ${browserProgress.action}`
-                  : activeProgressMessage}
-              </span>
-              {browserFrame && (
-                <img
-                  className="browser-live-frame"
-                  src={browserFrame}
-                  alt="Live snapshot of the HELIX-controlled browser"
+          {(isLoading || pinnedThoughtTaskId) && (thoughtEvents.length > 0 || subagents.length > 0 || (activeTask && (activeTask.execution_summary?.tool_calls?.length ?? 0) > 0)) && (
+            <div className="thinking-progress" aria-live="polite">
+              <button
+                type="button"
+                className="thinking-progress__toggle"
+                aria-expanded={showThoughtProgress}
+                onClick={() => setShowThoughtProgress((visible) => !visible)}
+              >
+                {activeSubagentName ? (
+                  <SubagentAvatar
+                    name={activeSubagentName}
+                    color={activeSubagentColor}
+                    size={16}
+                  />
+                ) : (
+                  <AtomIcon className={`thinking-progress__icon ${isLoading ? 'is-active' : ''}`} />
+                )}
+                <span className="thinking-progress__label">
+                  {browserProgress
+                    ? `${browserProgress.status === 'running' ? 'Browser' : `Browser ${browserProgress.status}`}: ${browserProgress.action}`
+                    : activeProgressMessage}
+                </span>
+                <ChevronDownIcon
+                  className={`thinking-progress__arrow ${showThoughtProgress ? 'is-open' : ''}`}
                 />
+              </button>
+              {showThoughtProgress && (
+                <ul className="thinking-progress__list">
+                  {subagents.length > 0 && (
+                    <div className="thinking-progress__subagents-group">
+                      {subagents.map((sub) => (
+                        <li className="thinking-progress__event thinking-progress__event--subagent" key={sub.id}>
+                          <SubagentAvatar
+                            name={sub.name || sub.role || 'subagent'}
+                            color={'color' in sub && typeof sub.color === 'string' ? sub.color : undefined}
+                            size={14}
+                          />
+                          <span>
+                            <strong>{sub.name || (sub.role ? `Subagente · ${sub.role}` : 'Subagente')}:</strong>{' '}
+                            {sub.execution_summary?.progress_label || sub.current_action || sub.status || 'Thinking…'}
+                          </span>
+                        </li>
+                      ))}
+                    </div>
+                  )}
+                  {thoughtEvents.length > 0 ? (
+                    thoughtEvents.map((event) => (
+                      <li
+                        className={`thinking-progress__event thinking-progress__event--${event.kind}`}
+                        key={event.id}
+                      >
+                        <span className="thinking-progress__event-bullet">•</span>
+                        <span>{event.text}</span>
+                      </li>
+                    ))
+                  ) : subagents.length === 0 ? (
+                    <li className="thinking-progress__event">
+                      <span className="thinking-progress__event-bullet">•</span>
+                      <span>
+                        {thoughtTask?.status === 'completed'
+                          ? 'Task completed.'
+                          : 'Analyzing the request…'}
+                      </span>
+                    </li>
+                  ) : null}
+                </ul>
               )}
             </div>
+          )}
+          {browserFrame && (
+            <section className="browser-live-viewer" aria-label="HELIX browser activity">
+              <div className="browser-live-viewer__header" aria-live="polite">
+                <strong>Browser activity</strong>
+                {browserProgress && (
+                  <span>
+                    {browserProgress.status === 'running' ? 'Working' : browserProgress.status}
+                    {`: ${browserProgress.action}`}
+                  </span>
+                )}
+              </div>
+              <img
+                className="browser-live-frame"
+                src={browserFrame}
+                alt="Latest view of the HELIX-controlled browser, including its virtual cursor"
+              />
+            </section>
           )}
           <div ref={messagesEndRef} />
         </div>
@@ -615,6 +923,14 @@ export default function FloatingUI() {
         />
       )}
 
+      {/* ── Main agent question card (not a permission prompt) ── */}
+      {pendingQuestion && (
+        <QuestionCard
+          question={pendingQuestion}
+          onAnswer={(requestId, key, text) => answerQuestion(requestId, key, text)}
+        />
+      )}
+
       {/* ── Task Status Strip ─────────────────── */}
       {runningTasks.length > 0 && (
         <TaskStatusBar
@@ -625,6 +941,8 @@ export default function FloatingUI() {
           runningTasks={runningTasks}
           expanded={showTaskSummary}
           onClick={() => setShowTaskSummary(toggleSummaryExpanded)}
+          onResume={() => activeTask?.status === 'paused' && resumeTask(activeTask.id)}
+          onCancel={() => activeTask && cancelTask(activeTask.id)}
         />
       )}
 
@@ -632,7 +950,13 @@ export default function FloatingUI() {
       <div className="floating-ui__input-area">
         <input ref={fileInputRef} className="floating-ui__file-input" type="file" multiple accept={CHAT_ATTACHMENT_ACCEPT} disabled={isReadingAttachments} onChange={(event) => { void readAttachments(event.target.files); event.currentTarget.value = '' }} />
         {attachments.length > 0 && <div className="floating-ui__attachments" aria-label="Attached files">
-          {attachments.map((attachment) => <button key={`${attachment.name}-${attachment.size}`} type="button" className="floating-ui__attachment" onClick={() => setAttachments((current) => current.filter((item) => item !== attachment))} title="Remove attachment">{attachment.name} ×</button>)}
+          {attachments.map((attachment) => {
+            const isImage = attachment.mime_type.startsWith('image/')
+            return <button key={`${attachment.name}-${attachment.size}`} type="button" className={`floating-ui__attachment ${isImage ? 'floating-ui__attachment--image' : ''}`} onClick={() => setAttachments((current) => current.filter((item) => item !== attachment))} title="Remove attachment">
+              {isImage && <img src={`data:${attachment.mime_type};base64,${attachment.data_base64}`} alt="" />}
+              <span>{attachment.name}</span> ×
+            </button>
+          })}
         </div>}
         {attachmentError && <div className="floating-ui__attachment-error" role="alert">{attachmentError}</div>}
         <div className="floating-ui__input-wrapper">
@@ -665,6 +989,9 @@ export default function FloatingUI() {
               }
             }}
             onKeyDown={handleKeyDown}
+            onPaste={handleInputPaste}
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={handleInputDrop}
             onClick={(e) => {
               const mention = findActiveMention(e.currentTarget.value, e.currentTarget.selectionStart ?? undefined)
               setActiveMention(mention)
@@ -686,7 +1013,7 @@ export default function FloatingUI() {
               aria-label={
                 activeMention?.trigger === '@'
                   ? 'Skills'
-                  : activeMention?.trigger === '%'
+                  : activeMention?.trigger === '/'
                     ? 'Workflows'
                     : 'MCP servers'
               }
@@ -711,31 +1038,29 @@ export default function FloatingUI() {
 
         <button className="icon-btn" type="button" onClick={() => fileInputRef.current?.click()} disabled={isReadingAttachments} title="Attach files or images" aria-label="Attach files or images"><PaperclipIcon /></button>
 
-        {/* Microphone button */}
+        {/* Unified Microphone Button (Normal Audio recording & wake-word indicator) */}
+        <NormalAudioButton
+          onTranscript={(text) => setInputText((prev) => prev ? `${prev} ${text}` : text)}
+          disabled={isLoading}
+          isVoiceActive={voiceSettingsReady && voiceSettings.voice_enabled}
+          isVoiceCapturing={isVoiceCapturing}
+          onToggleVoiceActive={() => void saveSettings({ voice_enabled: !voiceSettings.voice_enabled })}
+        />
+
+        {/* Live Voice mode button */}
         <button
-          className={`icon-btn floating-ui__mic-btn ${voiceSettingsReady && voiceSettings.voice_enabled ? 'icon-btn--active' : ''} ${isVoiceCapturing ? 'floating-ui__mic-btn--capturing' : ''}`}
-          onClick={() => void saveSettings({ voice_enabled: !voiceSettings.voice_enabled })}
-          disabled={!voiceSettingsReady || isVoiceSettingsLoading || isVoiceSettingsSaving || Boolean(voiceSettingsError)}
-          title={isVoiceCapturing ? 'Listening — speak now' : voiceSettingsReady && voiceSettings.voice_enabled ? 'Disable voice activation' : 'Enable voice activation'}
-          aria-label="Microphone"
-          aria-pressed={voiceSettingsReady && voiceSettings.voice_enabled}
+          type="button"
+          className="floating-ui__live-voice-btn"
+          onClick={() => {
+            setIsLiveVoiceOpen(true)
+            void window.helix?.setLiveVoiceMode?.(true)
+          }}
+          title="Iniciar Helix Live Voice (Llamada telefónica interactiva)"
+          aria-label="Helix Live Voice"
         >
-          <MicIcon active={voiceSettingsReady && voiceSettings.voice_enabled} />
-          {isVoiceCapturing && (
-            <span className="floating-ui__mic-wave" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-              <span />
-              <span />
-            </span>
-          )}
+          <span className="floating-ui__live-dot" />
+          <span>Live</span>
         </button>
-
-        {/* Camera status indicator */}
-        <span className="camera-indicator" title="Camera status" />
-
-
 
         {/* Send button */}
         <button
@@ -767,6 +1092,24 @@ export default function FloatingUI() {
           </button>
         </div>
       )}
+
+      {/* ── Helix Live Voice Fullscreen Experience ───── */}
+      <LiveVoice
+        isOpen={isLiveVoiceOpen}
+        isSuppressed={isLiveVoiceSuppressed}
+        onSuppressionChange={setLiveVoiceSuppressed}
+        silenceMs={voiceSettings.voice_live_silence_ms ?? 1000}
+        onClose={() => {
+          setIsLiveVoiceOpen(false)
+          setIsLiveVoiceSuppressed(false)
+          void window.helix?.setLiveVoiceMode?.(false)
+        }}
+        onSwitchToChat={() => {
+          setIsLiveVoiceOpen(false)
+          setIsLiveVoiceSuppressed(false)
+          void window.helix?.setLiveVoiceMode?.(false)
+        }}
+      />
     </div>
   )
 }
@@ -798,17 +1141,6 @@ function QuitIcon() {
       <path d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5" />
       <path d="M16 17l5-5-5-5" />
       <path d="M21 12H9" />
-    </svg>
-  )
-}
-
-function MicIcon({ active }: { active: boolean }) {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={active ? 'var(--orange)' : 'currentColor'} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
-      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-      <line x1="12" y1="19" x2="12" y2="23" />
-      <line x1="8" y1="23" x2="16" y2="23" />
     </svg>
   )
 }

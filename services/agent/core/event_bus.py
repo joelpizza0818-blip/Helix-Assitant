@@ -33,7 +33,7 @@ class EventBus:
             ):
                 logger.info(f"Event published: {event_name}")
                 self._last_hand_landmarks_log = now
-        else:
+        elif event_name not in {"ORCHESTRATION_TEXT_DELTA", "REACT_MICRO_STEP", "TASK_DETAILS_CHANGED"}:
             logger.info(f"Event published: {event_name}")
 
         handlers = set()
@@ -50,4 +50,4 @@ class EventBus:
         try:
             await handler(event_name, payload)
         except Exception as e:
-            logger.error(f"Error in handler for event {event_name}: {e}")
+            logger.exception("Error in handler for event %s", event_name)

@@ -32,3 +32,14 @@ test('sampling interval control exposes validated default and safe bounds', () =
   assert.match(component, /sampling pauses until the request ends/)
   assert.match(component, /Provider quotas or charges may still apply/)
 })
+
+test('isolated desktop selection and preview were removed', () => {
+  assert.doesNotMatch(component, /computer_use_mode/)
+  assert.doesNotMatch(component, /computer_use_host_consent/)
+  assert.doesNotMatch(component, /Docker/)
+  assert.doesNotMatch(component, /choosePrivateDesktop/)
+  assert.doesNotMatch(component, /startComputerUseSetup/)
+  assert.doesNotMatch(component, /DesktopPreview/)
+  assert.match(component, /entire Windows desktop/)
+  assert.match(component, /Computer\s+Use Runtime/)
+})

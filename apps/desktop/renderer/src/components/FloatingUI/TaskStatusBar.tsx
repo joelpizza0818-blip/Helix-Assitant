@@ -1,6 +1,7 @@
 import React from 'react'
 import type { TaskDefinition } from '../../types/global'
 import { getExecutionSummary, safeInputSummary, safeResult, safeSummaryText, safeToolCall } from './taskExecutionSummary'
+import { SubagentAvatar } from '../AgentPanel/SubagentAvatar'
 import './TaskStatusBar.css'
 
 interface Props {
@@ -11,6 +12,8 @@ interface Props {
   runningTasks?: TaskDefinition[]
   expanded?: boolean
   onClick: () => void
+  onResume?: () => void
+  onCancel?: () => void
 }
 
 export default function TaskStatusBar({
@@ -21,13 +24,15 @@ export default function TaskStatusBar({
   runningTasks = [],
   expanded = false,
   onClick,
+  onResume,
+  onCancel,
 }: Props) {
   const summary = activeTask ? getExecutionSummary(activeTask) : null
   const input = safeInputSummary(summary?.model_input)
   const result = safeResult(summary?.result ?? null)
 
   const subagents = runningTasks.filter(
-    (t) => t.task_type === 'subagent' || (t as any).is_subagent
+    (t) => t.task_type === 'subagent' || t.is_subagent === true
   )
 
   return (
@@ -53,6 +58,17 @@ export default function TaskStatusBar({
         <span className={`task-status-bar__arrow ${expanded ? 'task-status-bar__arrow--expanded' : ''}`}>›</span>
       </button>
 
+      {activeTask?.status === 'paused' && (
+        <div className="task-status-summary__actions" role="group" aria-label="Paused task actions">
+          <button type="button" className="task-status-summary__resume" onClick={onResume}>
+            Resume
+          </button>
+          <button type="button" className="task-status-summary__decline" onClick={onCancel}>
+            Decline
+          </button>
+        </div>
+      )}
+
       {expanded && (activeTask || subagents.length > 0) && (
         <div className="task-status-summary" id="running-task-summary" role="region" aria-label="Safe running task summary">
           {/* Active Subagents Section */}
@@ -63,7 +79,7 @@ export default function TaskStatusBar({
                 {subagents.map((sub) => (
                   <div className="subagent-process-card" key={sub.id}>
                     <div className="subagent-process-card__header">
-                      <span className="subagent-process-card__dot" />
+                      <SubagentAvatar name={sub.name || sub.role || 'subagent'} size={18} />
                       <span className="subagent-process-card__name">
                         {sub.name || (sub.role ? `Subagente · ${sub.role}` : 'Subagente')}
                       </span>

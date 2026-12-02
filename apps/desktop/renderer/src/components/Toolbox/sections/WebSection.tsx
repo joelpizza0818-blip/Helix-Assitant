@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import type { HelixSettings } from '../../../types/global'
+import { getUserFacingError } from '../../../lib/userError'
 import '../Toolbox.css'
 
 interface Props {
@@ -11,6 +12,7 @@ export default function WebSection({ settings, onSave }: Props) {
   const [installingChromium, setInstallingChromium] = useState(false)
   const [chromiumInstallMessage, setChromiumInstallMessage] = useState('')
   const isManagedChromium = (settings.browser_channel || 'chrome') === 'bundled'
+  const usesMainBrowser = settings.browser_target === 'main'
 
   const installChromium = async () => {
     const confirmed = window.confirm(
@@ -24,9 +26,10 @@ export default function WebSection({ settings, onSave }: Props) {
       const result = await window.helix.installPlaywrightChromium()
       setChromiumInstallMessage(result.message)
     } catch (error) {
-      setChromiumInstallMessage(
-        error instanceof Error ? error.message : String(error),
-      )
+      setChromiumInstallMessage(getUserFacingError(
+        error,
+        'No se pudo instalar el navegador. Comprueba tu conexión y vuelve a intentarlo.',
+      ))
     } finally {
       setInstallingChromium(false)
     }
@@ -44,10 +47,28 @@ export default function WebSection({ settings, onSave }: Props) {
           <span className="toolbox-card__title">Playwright Browser</span>
         </div>
         <div className="form-row toolbox-browser-row">
+          <label className="form-label toolbox-browser-row__label">Control target<small className="toolbox-browser-row__hint">The main profile uses the paired HELIX companion and Chrome's debugger transport for the selected personal-browser tab.</small></label>
+          <select className="form-input" value={settings.browser_target || 'main'} onChange={(event) => void onSave({ browser_target: event.target.value as HelixSettings['browser_target'] })}>
+            <option value="isolated">Isolated HELIX profile</option>
+            <option value="main">Main browser profile</option>
+          </select>
+        </div>
+        {usesMainBrowser && (
+          <div className="form-row toolbox-browser-row">
+            <div className="form-label toolbox-browser-row__label">
+              Main browser connection
+              <small className="toolbox-browser-row__hint">Open Browser Companion, pair the extension, then start a new task. HELIX will keep the debugger connection for that session.</small>
+            </div>
+            <button type="button" className="validate-btn" onClick={() => window.helix.openExternal(settings.browser_channel === 'msedge' ? 'edge://inspect/#remote-debugging' : 'chrome://inspect/#remote-debugging')}>
+              Open browser permission
+            </button>
+          </div>
+        )}
+        <div className="form-row toolbox-browser-row">
           <label className="form-label toolbox-browser-row__label">
             Browser
             <small className="toolbox-browser-row__hint">
-              Opens a visible window controlled live by Playwright, using a separate persistent HELIX profile (never your usual browser profile or tabs).
+              {usesMainBrowser ? 'Uses the paired HELIX Companion in your personal browser.' : 'Opens a visible window controlled live by Playwright, using a separate persistent HELIX profile (never your usual browser profile or tabs).'}
             </small>
           </label>
           <select
@@ -59,8 +80,8 @@ export default function WebSection({ settings, onSave }: Props) {
             })}
           >
             <option value="bundled">Playwright Chromium (install on demand)</option>
-            <option value="chrome">Installed Google Chrome · HELIX profile</option>
-            <option value="msedge">Installed Microsoft Edge · HELIX profile</option>
+            <option value="chrome">Installed Google Chrome</option>
+            <option value="msedge">Installed Microsoft Edge</option>
           </select>
         </div>
 

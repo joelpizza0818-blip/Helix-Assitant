@@ -13,7 +13,105 @@ declare global {
   }
 }
 
+export type KeylessProviderState =
+  | 'connected'
+  | 'disconnected'
+  | 'pending'
+  | 'expired'
+  | 'error'
+  | 'unsupported'
+
+export interface KeylessCopilotStatus {
+  provider_id: 'copilot'
+  name?: string
+  state: KeylessProviderState
+  authenticated: boolean
+  connected: boolean
+  account?: string | null
+  detail?: string
+  hint?: string
+  error_code?: string | null
+  plan?: string | null
+  avatar_url?: string | null
+  models_count?: number
+  models?: string[]
+}
+
+export interface KeylessOpenCodeStatus {
+  provider_id: 'opencode'
+  name?: string
+  state: KeylessProviderState
+  running: boolean
+  url?: string
+  version?: string | null
+  models_count?: number
+  credentials?: Array<{
+    id?: string
+    integration?: string | null
+    label?: string | null
+    active?: boolean
+  }>
+  accounts?: Array<{ integration?: string | null; label?: string | null }>
+  detail?: string
+  hint?: string
+}
+
+export interface KeylessClaudeCodeStatus {
+  provider_id: 'claude_code'
+  name?: string
+  state: KeylessProviderState
+  running: boolean
+  url?: string
+  cli_installed?: boolean
+  credentials?: boolean
+  models_count?: number
+  detail?: string
+  hint?: string
+}
+
+export interface KeylessCodexStatus {
+  provider_id: 'openai_codex'
+  name?: string
+  state: KeylessProviderState
+  authenticated: boolean
+  connected: boolean
+  account?: string | null
+  detail?: string
+  hint?: string
+  error_code?: string | null
+  auth_mode?: 'chatgpt' | 'apikey' | string | null
+  expires_in?: number | null
+  user_info?: {
+    name?: string | null
+    email?: string | null
+    picture?: string | null
+    sub?: string | null
+  } | null
+  codex_desktop_installed?: boolean
+  has_manual_token?: boolean
+  models_count?: number
+}
+
+export interface KeylessAntigravityStatus {
+  provider_id: 'antigravity'
+  name?: string
+  state: KeylessProviderState
+  running: boolean
+  models_count?: number
+  detail?: string
+  hint?: string
+}
+
+export interface KeylessProviderStatusMap {
+  copilot?: KeylessCopilotStatus
+  opencode?: KeylessOpenCodeStatus
+  claude_code?: KeylessClaudeCodeStatus
+  openai_codex?: KeylessCodexStatus
+  antigravity?: KeylessAntigravityStatus
+}
+
 export interface HelixAPI {
+  requestAgent: (type: string, payload?: unknown) => Promise<unknown>
   sendMessage: (payload: {
     text: string
     conversation_id: string
@@ -21,12 +119,17 @@ export interface HelixAPI {
     attachments?: ChatAttachment[]
   }) => Promise<void>
   cancelTask: (taskId: string) => void
+  pauseTask: (taskId: string) => void
+  resumeTask: (taskId: string) => void
   emergencyStop: () => void
   confirmAction: (requestId: string) => void
   rejectAction: (requestId: string) => void
+  answerUserQuestion: (requestId: string, key: string, text?: string) => void
   quit: () => void
   openToolbox: () => void
   openAgentPanel: () => void
+  toggleOrchestrationGraph: () => void
+  closeOrchestrationGraph: () => void
   ensureOllama?: () => Promise<{ ok: boolean; status?: string }>
   setFloatingWindowMode: (mode: 'full' | 'suppressed') => Promise<void>
   openExternal: (url: string) => void
@@ -55,16 +158,34 @@ export interface HelixAPI {
     message: string
     output: string
   }>
-  testTts: (text?: string) => Promise<TtsTestResult>
+  getDeveloperTerminalStatus: () => Promise<DeveloperTerminalStatus>
+  startDeveloperTerminal: (options: {
+    project_id: string
+    shell: DeveloperTerminalShell
+    cols: number
+    rows: number
+  }) => Promise<{ session_id: string }>
+  writeDeveloperTerminal: (sessionId: string, data: string) => Promise<void>
+  closeDeveloperTerminal: (sessionId: string) => Promise<void>
+  onDeveloperTerminalData: (fn: (event: DeveloperTerminalDataEvent) => void) => () => void
+  onDeveloperTerminalExit: (fn: (event: DeveloperTerminalExitEvent) => void) => () => void
+  testTts: (payload?: string | { text?: string; provider?: string; voice_id?: string }) => Promise<TtsTestResult>
   getMemoryStatus: () => Promise<MemoryStatus>
   getProjects: () => Promise<ProjectRegistry>
   importProjectFolder: (folderPath: string) => Promise<ProjectRegistry>
   getProjectFiles: (projectId: string) => Promise<ProjectFilesResult>
+  readProjectFile: (projectId: string, relativePath: string) => Promise<ProjectFileContent>
+  writeProjectFile: (
+    projectId: string,
+    relativePath: string,
+    content: string,
+  ) => Promise<{ relative_path: string; saved: boolean }>
   createProjectEntry: (
     projectId: string,
     relativePath: string,
     entryType: 'file' | 'folder',
   ) => Promise<ProjectFilesResult>
+  initializeProject: (projectId: string, template: 'blank' | 'custom' | 'python' | 'node' | 'web') => Promise<unknown>
   importProjectFiles: (projectId: string, targetDirectory: string) => Promise<ProjectFilesResult>
   setActiveProject: (projectId: string | null) => Promise<{ active_project_id: string | null }>
   getProjectGraph: (projectId: string) => Promise<ProjectGraph>
@@ -88,6 +209,16 @@ export interface HelixAPI {
   getTasks: () => Promise<TaskDefinition[]>
   getSubagentProfiles: () => Promise<AgentProfile[]>
   getSubagentStatus: () => Promise<AgentLifecycleEvent[]>
+  getSubagentChatHistory: (profileId: string) => Promise<AgentChatHistoryMessage[]>
+  getSubagentGroups: () => Promise<AgentGroup[]>
+  getSubagentGroupMessages: (groupId: string) => Promise<AgentGroupMessage[]>
+  createSubagentGroup: (name: string, participants: string[]) => Promise<AgentGroup>
+  sendSubagentGroupMessage: (
+    groupId: string,
+    message: string,
+    attachments: AgentChatAttachment[],
+    mentions: string[],
+  ) => Promise<AgentGroupMessage>
   getSubagentRoutingOptions: () => Promise<AgentRoutingOptions>
   createSubagentProfile: (profile: AgentProfileDraft) => Promise<AgentProfile>
   updateSubagentProfile: (profileId: string, profile: AgentProfileDraft) => Promise<AgentProfile>
@@ -100,6 +231,7 @@ export interface HelixAPI {
   chatWithSubagent: (
     profileId: string,
     message: string,
+    attachments?: AgentChatAttachment[],
   ) => Promise<AgentChatResponse>
   getSubagentMemories: (profileId: string) => Promise<UserMemory[]>
   saveSubagentMemory: (
@@ -117,11 +249,11 @@ export interface HelixAPI {
     profileId: string,
     memoryId: string,
   ) => Promise<{ deleted: boolean; memory_id: string }>
-  getLlamaServerStatus?: () => Promise<any>
-  startLlamaServer?: (model?: string) => Promise<any>
-  stopLlamaServer?: () => Promise<any>
-  downloadLlamaServer?: () => Promise<any>
-  downloadGgufModel?: (modelId: string) => Promise<any>
+  getLlamaServerStatus: () => Promise<LlamaServerStatus>
+  startLlamaServer: (model?: string) => Promise<LlamaServerActionResult>
+  stopLlamaServer: () => Promise<LlamaServerActionResult>
+  downloadLlamaServer: () => Promise<LlamaServerDownloadResult>
+  downloadGgufModel: (modelId: string) => Promise<LlamaModelDownloadResult>
   getProviders: () => Promise<ProviderStatus[]>
   getModels: (requirements?: Partial<ModelRequirements>) => Promise<ModelDefinition[]>
   getModelCatalog: () => Promise<ModelCatalog>
@@ -131,6 +263,68 @@ export interface HelixAPI {
   installCapability: (manifest: CapabilityPackManifest) => Promise<CapabilityPackState>
   cancelCapability: (id: string) => Promise<boolean>
   validateKey: (provider: ProviderID, slot: KeySlot, key: string) => Promise<KeyHealth>
+  startCopilotLogin: () => Promise<{
+    device_code: string
+    user_code: string
+    verification_uri: string
+    verification_uri_complete?: string
+    expires_in: number
+    interval: number
+    retry_after?: number
+    status?: string
+    message?: string
+  }>
+  pollCopilotLogin: (deviceCode: string) => Promise<{
+    status: string
+    access_token?: string
+    has_copilot?: boolean
+    retry_after?: number
+    interval?: number
+    account?: { login?: string | null; name?: string | null } | null
+    message?: string
+    warning?: string | null
+  }>
+  getKeylessProviderStatus: () => Promise<KeylessProviderStatusMap>
+  disconnectKeylessProvider: (
+    providerId: string,
+    target?: string,
+  ) => Promise<{ status: string; provider_id?: string; message?: string }>
+  saveCodexAuth: (token: string) => Promise<{ status: string; provider_id: string; message?: string }>
+  connectCodexDesktop: () => Promise<{
+    status: string
+    provider_id?: string
+    user_info?: { name?: string | null; email?: string | null; picture?: string | null; sub?: string | null }
+    message?: string
+    hint?: string
+  }>
+  refreshCodexDesktopToken: () => Promise<{ status: string; provider_id?: string; message?: string; hint?: string }>
+  startOpenCodeServer: () => Promise<{
+    started: boolean
+    url?: string
+    error?: string
+    message?: string
+    version?: string | null
+    already_running?: boolean
+  }>
+  stopOpenCodeServer: () => Promise<{ stopped: boolean; error?: string; message?: string; reason?: string }>
+  getOpenCodePairingLink: () => Promise<{
+    ok: boolean
+    pairing_url?: string
+    error?: string
+    expires_in?: number
+    single_use?: boolean
+    url?: string
+  }>
+  connectAntigravity: () => Promise<{ status: string; provider_id?: string; message?: string }>
+  saveCopilotToken: (token: string) => Promise<{
+    status: string
+    has_copilot_session?: boolean
+    message?: string
+    hint?: string
+  }>
+  refreshKeylessModels: (
+    providerId?: string,
+  ) => Promise<{ status: string; models: Record<string, number> }>
   getSkills: () => Promise<SkillSummary[]>
   saveSkill: (skill: SkillDraft) => Promise<SkillSummary>
   deleteSkill: (name: string) => Promise<void>
@@ -140,8 +334,13 @@ export interface HelixAPI {
   getWorkflowAgents: () => Promise<AgentProfile[]>
   getWorkflowCapabilities: () => Promise<WorkflowCapabilityOption[]>
   saveWorkflow: (workflow: WorkflowDefinition) => Promise<WorkflowDefinition>
+  saveWorkflowSkill: (id: string, triggers?: string[]) => Promise<SkillSummary>
   deleteWorkflow: (id: string) => Promise<{ deleted: boolean }>
   runWorkflow: (id: string, input: string) => Promise<{ task_id: string }>
+
+  voiceSend: (message: { type: string; payload: Record<string, unknown> }) => Promise<boolean>
+  onVoiceEvent: (fn: (event: { type: string; payload: Record<string, unknown> }) => void) => () => void
+  setLiveVoiceMode: (enabled: boolean, suppressed?: boolean) => Promise<boolean>
 
   onAgentMessage: (fn: (msg: AgentMessage) => void) => () => void
   onAgentUpdate: (fn: (event: AgentLifecycleEvent) => void) => () => void
@@ -152,9 +351,24 @@ export interface HelixAPI {
   onFallbackEvent: (fn: (event: FallbackEvent) => void) => () => void
   onBrowserProgress: (fn: (event: BrowserProgressEvent) => void) => () => void
   onBrowserFrame: (fn: (event: BrowserFrameEvent) => void) => () => void
+  getElevationStatus: () => Promise<{ platform: string; isElevated: boolean; canElevate: boolean }>
+  relaunchElevated: () => Promise<{ ok: boolean; alreadyElevated?: boolean; cancelled?: boolean; error?: string }>
+  computerRuntimeStart: (payload?: unknown) => Promise<unknown>
+  computerRuntimePerform: (request: unknown) => Promise<ComputerRuntimeResult>
+  computerRuntimeCancel: (reason?: string) => Promise<unknown>
+  computerRuntimeStop: (reason?: string) => Promise<unknown>
+  computerRuntimeStatus: () => Promise<unknown>
+  computerRuntimeScreenshot: (payload?: unknown) => Promise<unknown>
+  computerRuntimeOcr: () => Promise<unknown>
+  computerRuntimeAccessibilityTree: (payload?: unknown) => Promise<unknown>
+  onComputerRuntimeEvent: (fn: (event: ComputerRuntimeEvent) => void) => () => void
   onModelRequest: (fn: (request: ModelRequestEvent) => void) => () => void
+  onToolRoutingKpi: (fn: (event: ToolRoutingKpi) => void) => () => void
   onConfirmationRequest: (fn: (req: ConfirmationRequest) => void) => () => void
   onConfirmationResolved: (fn: (request: { request_id: string }) => void) => () => void
+  onUserQuestion: (fn: (question: UserQuestion) => void) => () => void
+  onUserQuestionResolved: (fn: (payload: { request_id: string; status?: string }) => void) => () => void
+  onSubagentDirectMessage: (fn: (message: AgentDirectMessage) => void) => () => void
   onError: (fn: (err: AgentError) => void) => () => void
   onProviderUpdate: (fn: (providers: ProviderStatus[]) => void) => () => void
   onHandLandmarks: (fn: (landmarks: HandLandmarkEvent) => void) => () => void
@@ -184,6 +398,16 @@ export interface HelixAPI {
   createVersionBackup: (accessToken: string, version: string) => Promise<AdminBackup>
   getAdminLogs: (accessToken: string) => Promise<{ success: boolean; logs: string[]; logPath: string; agentLogPath?: string; totalCount: number }>
   clearAdminLogs: (accessToken: string) => Promise<{ success: boolean }>
+  openCodePreview: (payload: { html: string; title?: string }) => Promise<{ success: boolean; error?: string }>
+  runSandboxCode: (payload: { language: string; code: string; timeoutMs?: number }) => Promise<{
+    exitCode: number
+    stdout: string
+    stderr: string
+    durationMs: number
+    language: string
+    timedOut: boolean
+    error?: string
+  }>
 }
 
 export interface AdminBackup { version: string; createdAt: string; currentVersion: string | null; synced?: boolean; syncError?: string }
@@ -201,6 +425,9 @@ export interface AgentProfile {
     model: string
     key_slot: number
   } | null
+  allowed_tools: string[]
+  max_iterations: number
+  memory_enabled: boolean
   created_by: string
   created_at: string
 }
@@ -214,6 +441,9 @@ export interface AgentProfileDraft {
   capabilities: string[]
   color: string
   instructions: string
+  allowed_tools: string[]
+  max_iterations: number
+  memory_enabled: boolean
 }
 
 export interface AgentRoutingOptions {
@@ -236,6 +466,39 @@ export interface AgentChatResponse {
   name: string
   color: string
   response: string
+}
+
+export interface AgentChatAttachment {
+  name: string
+  mime_type: string
+  data_base64: string
+}
+
+export interface AgentChatHistoryMessage {
+  role: 'user' | 'assistant'
+  content: string
+  image_mime_type?: string
+  image_data_base64?: string
+}
+
+export interface AgentGroup {
+  group_id: string
+  name: string
+  members: string[]
+  created_at: string
+  message_count?: number
+}
+
+export interface AgentGroupMessage {
+  message_id: string
+  group_id: string
+  sender_id: string
+  sender_name: string
+  role: 'user' | 'assistant'
+  content: string
+  mentions: string[]
+  attachments: Array<AgentChatAttachment & { size?: number }>
+  created_at: string
 }
 
 export interface MobilePairingInvitation {
@@ -362,7 +625,7 @@ export type UpdaterStatus =
   | { status: 'error'; message: string }
   | { status: 'unsupported' }
 
-export type ProviderID = 'openai' | 'anthropic' | 'google' | 'groq' | 'openrouter' | 'custom' | string
+export type ProviderID = 'openai' | 'anthropic' | 'google' | 'groq' | 'openrouter' | 'copilot' | 'opencode' | 'claude_code' | 'openai_codex' | 'custom' | string
 // API key pools are expandable; the first three slots are always shown.
 export type KeySlot = number
 export type KeyHealth = 'healthy' | 'rate_limited' | 'quota_exceeded' | 'billing_exhausted' | 'auth_error' | 'unavailable' | 'unconfigured'
@@ -424,6 +687,59 @@ export interface ProviderStatus {
   models_available: number
 }
 
+export interface GgufModelInfo {
+  name: string
+  path: string
+  size_gb: number
+  model_id?: string | null
+  source?: string
+}
+
+export interface LlamaCatalogModel {
+  id: string
+  repo: string
+  filename: string
+  display_name: string
+  parameters: string
+  quantization: string
+  size_gb: number
+  recommended_ram_gb: number
+  category: 'Ligero' | 'Estándar' | 'Medio-alto' | 'Alto'
+  url: string
+  description: string
+}
+
+export interface LlamaServerStatus {
+  installed: boolean
+  binary_path: string | null
+  llama_cpp_installed: boolean
+  llama_cpp_path: string | null
+  running: boolean
+  port: number
+  base_url: string
+  active_model: string | null
+  models_dir: string
+  models: GgufModelInfo[]
+  scan_errors: string[]
+  curated_catalog: LlamaCatalogModel[]
+}
+
+export interface LlamaServerActionResult {
+  success: boolean
+  status: LlamaServerStatus
+}
+
+export interface LlamaServerDownloadResult {
+  status: string
+  done: boolean
+  error: string | null
+  server_status: LlamaServerStatus
+}
+
+export interface LlamaModelDownloadResult extends LlamaServerDownloadResult {
+  model_id: string
+}
+
 export interface TaskDefinition {
   id: string
   description: string
@@ -444,7 +760,11 @@ export interface TaskDefinition {
   name?: string | null
   function?: string | null
   task_type?: string
+  is_subagent?: boolean
   profile_id?: string
+  interrupted?: boolean
+  resume_mode?: string
+  workflow_id?: string
   model_requests?: ModelRequestEvent[]
   progress: number
   execution_summary: TaskExecutionSummary
@@ -461,10 +781,12 @@ export interface AgentMessage {
   role: 'user' | 'assistant' | 'system' | 'tool'
   content: string
   timestamp: string
+  conversation_id?: string
   model?: string
   provider?: ProviderID
   tool_name?: string
   streaming?: boolean
+  thinking?: string
   attachments?: ChatAttachment[]
   task_id?: string
 }
@@ -472,10 +794,19 @@ export interface AgentMessage {
 export interface AgentLifecycleEvent {
   event_type?: string
   agent_id: string
+  group_id?: string
+  message_id?: string
+  sender_id?: string | null
+  mentions?: string[]
+  error?: string | null
   parent_id?: string | null
   profile_id?: string | null
   name?: string | null
   color?: string | null
+  cancellation_reason?: string | null
+  retryable?: boolean
+  retry_count?: number
+  retry_of?: string | null
   role?: string
   status?: string
   task_id?: string | null
@@ -509,6 +840,7 @@ export interface SkillDraft {
 export interface SkillSummary extends SkillDraft {
   version: string
   custom: boolean
+  workflow_id?: string
 }
 
 export type WorkflowNodeType =
@@ -612,6 +944,29 @@ export interface BrowserFrameEvent {
   image_base64: string
 }
 
+export interface ComputerRuntimeEvent {
+  kind: 'cursor' | 'pulse' | 'target' | 'frame' | 'card' | 'state'
+    | 'warning' | 'status' | 'action_result'
+  payload: Record<string, unknown>
+  timestamp: string
+}
+
+export interface ComputerRuntimeResult {
+  ok: boolean
+  action: string
+  status: string
+  session_id?: string
+  confidence?: number
+  failure_reason?: string
+  safe_retry?: boolean
+  confirmation_required?: boolean
+  content_is_untrusted?: boolean
+  target?: Record<string, unknown>
+  window?: Record<string, unknown>
+  verification?: Record<string, unknown>
+  evidence?: Record<string, unknown>
+}
+
 export interface ConfirmationRequest {
   id: string
   action: string
@@ -619,6 +974,36 @@ export interface ConfirmationRequest {
   why: string
   level: PermissionLevel
   created_at: string
+}
+
+export interface AgentDirectMessage {
+  message_id: string
+  sender_id: string
+  sender_profile_id?: string | null
+  sender_name: string
+  recipient_id: string
+  recipient_agent_id?: string | null
+  recipient_name: string
+  created_at: string
+}
+
+export interface UserQuestionOption {
+  key: string
+  label: string
+  free_text: boolean
+}
+
+export interface UserQuestion {
+  id: string
+  question: string
+  options: UserQuestionOption[]
+  allow_free_text: boolean
+  created_at: string
+  origin?: 'main' | 'subagent'
+  origin_agent_id?: string | null
+  parent_id?: string | null
+  profile_id?: string | null
+  requires_parent_review?: boolean
 }
 
 export interface BrowserExtensionInfo {
@@ -699,6 +1084,23 @@ export interface AgentError {
   model_requests?: ModelRequestEvent[]
 }
 
+export interface ToolRoutingKpi {
+  engine: 'v1' | 'v2' | string
+  first_submission: boolean
+  conversation_id?: string | null
+  task_id?: string | null
+  phases_ms: { router: number; schema: number; provider: number }
+  total_ms: number
+  provider_calls: number
+  offered_tools: number
+  unique_tools?: number
+  offered_tool_names?: string[]
+  registered_tools?: number
+  schema_reduction_pct?: number
+  tokens?: { prompt: number | null; completion: number | null; total: number | null }
+  routing_metrics?: Record<string, number>
+}
+
 export interface HelixSettings {
   voice_enabled: boolean
   activation_phrase_enabled?: boolean
@@ -707,10 +1109,12 @@ export interface HelixSettings {
   custom_wake_words?: string[]
   wake_word_threshold?: number
   voice_stt_provider?: string
+  voice_stt_mode?: 'speed' | 'accuracy'
   voice_tts_provider?: string
   voice_tts_voice?: string
   voice_response_enabled?: boolean
   vad_threshold?: number
+  voice_live_silence_ms?: number
   mcp_servers?: MCPServerConfig[]
   camera_enabled: boolean
   camera_device_index: number
@@ -725,7 +1129,7 @@ export interface HelixSettings {
   cross_provider_fallback: boolean
   model_request_timeout_seconds?: number
   auto_approve_up_to: 'READ_ONLY' | 'LOW_RISK' | 'MODIFY'
-  permissions_mode?: 'ALWAYS_ASK' | 'AUTO_APPROVE' | 'SMART_APPROVAL'
+  permissions_mode?: 'ALWAYS_ASK' | 'AUTO_APPROVE' | 'SMART_APPROVAL' | 'ALLOW_ALL'
   cost_preference: 'low' | 'balanced' | 'high'
   speed_preference: 'low' | 'balanced' | 'high'
   quality_preference: 'low' | 'balanced' | 'high'
@@ -750,11 +1154,13 @@ export interface HelixSettings {
   shell_timeout_seconds?: number
   block_elevated_execution?: boolean
   sandbox_enabled?: boolean
-  sandbox_mode?: 'restricted' | 'isolated' | 'windows_sandbox' | 'docker'
+  sandbox_mode?: 'restricted' | 'isolated'
   sound_effects_enabled?: boolean
   success_sound_preset?: string
   error_sound_preset?: string
   browser_control_mode?: 'extension' | 'playwright'
+  browser_target?: 'isolated' | 'main'
+  browser_cdp_endpoint?: string
   browser_engine?: 'chromium' | 'firefox' | 'webkit'
   browser_channel?: 'bundled' | 'chrome' | 'msedge'
   browser_headless?: boolean
@@ -776,6 +1182,28 @@ export interface HelixSettings {
   embedding_model?: string
   memory_similarity_threshold?: number
   execution_memory_ttl?: 'session' | '30_days' | 'permanent'
+  developer_mode_enabled?: boolean
+  tool_routing_mode?: 'v1' | 'v2'
+  tool_routing_shadow_enabled?: boolean
+}
+
+export type DeveloperTerminalShell = 'powershell' | 'cmd' | 'bash'
+
+export interface DeveloperTerminalStatus {
+  supported: boolean
+  shells: DeveloperTerminalShell[]
+  reason?: string
+}
+
+export interface DeveloperTerminalDataEvent {
+  session_id: string
+  data: string
+}
+
+export interface DeveloperTerminalExitEvent {
+  session_id: string
+  exit_code: number | null
+  signal: string | null
 }
 
 export interface ProjectRegistry {
@@ -799,6 +1227,11 @@ export interface ProjectFilesResult {
   entries?: ProjectFileEntry[]
   truncated?: boolean
   canceled?: boolean
+}
+
+export interface ProjectFileContent {
+  relative_path: string
+  content: string
 }
 
 export interface ProjectFileEntry {

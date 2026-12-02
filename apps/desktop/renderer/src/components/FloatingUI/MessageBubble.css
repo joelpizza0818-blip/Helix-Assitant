@@ -182,3 +182,389 @@
 .bubble__content tr:last-child td {
   border-bottom: none;
 }
+
+/* Fluid Assistant Message Layout (breakout from small bubbles).
+   Se usa doble clase para ganar la cascada sobre FloatingUI.css, que se importa
+   después y reaplica max-width y aspecto de burbuja al contenedor exterior. */
+.message-bubble.message-bubble--fluid {
+  width: 100%;
+  max-width: 100%;
+  align-self: stretch;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  border-radius: 0;
+}
+
+.bubble.bubble--assistant-fluid {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 6px 2px 14px 2px;
+  width: 100%;
+  max-width: 100%;
+}
+
+/* Minimalist Collapsible Thinking Block (DeepSeek / Helix style) */
+.bubble-thinking {
+  margin: 2px 0 12px 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.bubble-thinking__summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 0;
+  cursor: pointer;
+  user-select: none;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-fog, #94a3b8);
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  list-style: none;
+  transition: color 0.15s ease;
+  outline: none;
+}
+
+.bubble-thinking__summary::-webkit-details-marker {
+  display: none;
+}
+
+.bubble-thinking__summary::marker {
+  display: none;
+  content: '';
+}
+
+.bubble-thinking__summary:hover {
+  color: var(--color-paper, #f1f5f9);
+}
+
+.bubble-thinking__icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: var(--orange, #ee6018);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.bubble-thinking__icon.is-streaming {
+  animation: bubbleThinkingPulse 2s ease-in-out infinite;
+}
+
+@keyframes bubbleThinkingPulse {
+  0%, 100% {
+    opacity: 0.65;
+    transform: scale(0.95);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+.bubble-thinking__title {
+  letter-spacing: -0.01em;
+  font-size: 13px;
+  font-weight: 500;
+  color: inherit;
+}
+
+.bubble-thinking__chevron {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  color: currentColor;
+  opacity: 0.75;
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.bubble-thinking:not([open]) .bubble-thinking__chevron {
+  transform: rotate(-90deg);
+}
+
+.bubble-thinking[open] .bubble-thinking__chevron {
+  transform: rotate(0deg);
+}
+
+.bubble-thinking__body {
+  margin: 6px 0 12px 6px;
+  padding: 2px 0 2px 14px;
+  border-left: 2px solid rgba(255, 255, 255, 0.15);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-fog, #94a3b8);
+  max-height: 380px;
+  overflow-y: auto;
+  word-break: break-word;
+}
+
+.bubble-thinking__body p {
+  margin: 0 0 6px 0;
+}
+
+.bubble-thinking__body p:last-child {
+  margin-bottom: 0;
+}
+
+.bubble-thinking__body ul,
+.bubble-thinking__body ol {
+  margin: 4px 0 6px 16px;
+  padding: 0;
+}
+
+.bubble-thinking__body li {
+  margin-bottom: 4px;
+}
+
+.bubble-thinking__body code {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 1px 4px;
+  border-radius: 4px;
+  color: var(--color-mist, #cbd5e1);
+}
+
+.bubble-thinking__body::-webkit-scrollbar {
+  width: 4px;
+}
+
+.bubble-thinking__body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 4px;
+}
+
+/* Code Block Card */
+.code-block-card {
+  margin: 12px 0;
+  border: 1px solid var(--color-graphite, #2a2a2a);
+  border-radius: var(--radius-buttons, 8px);
+  background: #0d1117;
+  overflow: hidden;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.code-block-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 12px;
+  background: #161b22;
+  border-bottom: 1px solid var(--color-graphite, #2a2a2a);
+}
+
+.code-block-lang {
+  font-size: 11px;
+  font-family: var(--font-mono, monospace);
+  color: var(--color-fog, #8b949e);
+  text-transform: uppercase;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+.code-block-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.code-block-btn {
+  padding: 3px 8px;
+  font-size: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--color-mist, #c9d1d9);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.code-block-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.code-block-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.code-block-btn--preview {
+  border-color: rgba(56, 189, 248, 0.3);
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.code-block-btn--preview:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: #38bdf8;
+  color: #e0f2fe;
+}
+
+.code-block-btn--run {
+  border-color: rgba(163, 230, 53, 0.3);
+  color: #a3e635;
+  background: rgba(163, 230, 53, 0.08);
+}
+
+.code-block-btn--run:hover:not(:disabled) {
+  background: rgba(163, 230, 53, 0.2);
+  border-color: #a3e635;
+  color: #ecfccb;
+}
+
+.code-pre-wrapper {
+  margin: 0;
+  padding: 0;
+}
+
+.code-pre-inner {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+}
+
+.code-pre-inner code {
+  font-family: var(--font-mono, 'JetBrains Mono', Consolas, monospace);
+  font-size: 12.5px;
+  line-height: 1.5;
+  letter-spacing: normal;
+  display: block;
+}
+
+/* Sandbox Output Terminal Drawer */
+.code-sandbox-output {
+  border-top: 1px solid var(--color-graphite, #2a2a2a);
+  background: #05080d;
+  padding: 8px 12px;
+}
+
+.code-sandbox-output__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 11px;
+}
+
+.code-sandbox-badge {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-weight: 600;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.code-sandbox-badge.success {
+  background: rgba(34, 197, 94, 0.15);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.3);
+}
+
+.code-sandbox-badge.error {
+  background: rgba(239, 68, 68, 0.15);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.3);
+}
+
+.code-sandbox-time {
+  color: var(--color-fog, #6e7681);
+  font-family: var(--font-mono, monospace);
+}
+
+.code-sandbox-close {
+  background: transparent;
+  border: none;
+  color: var(--color-fog, #6e7681);
+  cursor: pointer;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.code-sandbox-close:hover {
+  color: #fff;
+}
+
+.code-sandbox-stream {
+  margin: 4px 0 0 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
+  line-height: 1.4;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.code-sandbox-stream.stdout {
+  background: rgba(255, 255, 255, 0.03);
+  color: #d1d5db;
+}
+
+.code-sandbox-stream.stderr {
+  background: rgba(239, 68, 68, 0.08);
+  color: #fca5a5;
+  border-left: 2px solid #ef4444;
+}
+
+/* Syntax Highlighting Color Palette for Highlight.js */
+.code-block-content .hljs-keyword,
+.code-block-content .hljs-selector-tag,
+.code-block-content .hljs-built_in,
+.code-block-content .hljs-type {
+  color: #ff7b72;
+  font-weight: 500;
+}
+
+.code-block-content .hljs-string,
+.code-block-content .hljs-attr,
+.code-block-content .hljs-template-variable {
+  color: #a5d6ff;
+}
+
+.code-block-content .hljs-title,
+.code-block-content .hljs-function,
+.code-block-content .hljs-title.function_ {
+  color: #d2a8ff;
+  font-weight: 500;
+}
+
+.code-block-content .hljs-comment {
+  color: #8b949e;
+  font-style: italic;
+}
+
+.code-block-content .hljs-number,
+.code-block-content .hljs-literal {
+  color: #79c0ff;
+}
+
+.code-block-content .hljs-variable,
+.code-block-content .hljs-params,
+.code-block-content .hljs-property {
+  color: #ffa657;
+}
+
+.code-block-content .hljs-operator,
+.code-block-content .hljs-punctuation {
+  color: #f0f6fc;
+}

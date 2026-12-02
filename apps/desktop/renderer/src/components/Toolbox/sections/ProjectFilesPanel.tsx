@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ProjectFileEntry, ProjectFilesResult } from '../../../types/global'
+import { getUserFacingError } from '../../../lib/userError'
 import './ProjectFilesPanel.css'
 
 interface Props {
   projectId: string | null
+  selectedFilePath: string | null
+  onOpenFile: (relativePath: string) => void
 }
 
 function getEntries(result: ProjectFilesResult): ProjectFileEntry[] {
@@ -14,10 +17,9 @@ function getEntries(result: ProjectFilesResult): ProjectFileEntry[] {
   return result.entries
 }
 
-export default function ProjectFilesPanel({ projectId }: Props) {
+export default function ProjectFilesPanel({ projectId, selectedFilePath, onOpenFile }: Props) {
   const [entries, setEntries] = useState<ProjectFileEntry[]>([])
   const [selectedDirectory, setSelectedDirectory] = useState('')
-  const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null)
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set())
   const [entryName, setEntryName] = useState('')
   const [truncated, setTruncated] = useState(false)
@@ -27,7 +29,6 @@ export default function ProjectFilesPanel({ projectId }: Props) {
   useEffect(() => {
     let active = true
     setSelectedDirectory('')
-    setSelectedFilePath(null)
     setExpandedFolders(new Set())
     setEntries([])
     setTruncated(false)
@@ -44,7 +45,7 @@ export default function ProjectFilesPanel({ projectId }: Props) {
         setTruncated(Boolean(result.truncated))
       })
       .catch((reason: unknown) => {
-        if (active) setError(reason instanceof Error ? reason.message : 'Could not load project files.')
+        if (active) setError(getUserFacingError(reason, 'No se pudieron cargar los archivos del proyecto.'))
       })
     return () => { active = false }
   }, [projectId])
@@ -61,7 +62,7 @@ export default function ProjectFilesPanel({ projectId }: Props) {
       }
       return false
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not update project files.')
+      setError(getUserFacingError(reason, 'No se pudieron actualizar los archivos del proyecto. Inténtalo de nuevo.'))
       return false
     } finally {
       setBusy(false)
@@ -107,7 +108,7 @@ export default function ProjectFilesPanel({ projectId }: Props) {
           title={entry.path}
           onClick={() => {
             if (entry.type === 'folder') toggleFolder(entry)
-            else setSelectedFilePath(entry.path)
+            else onOpenFile(entry.path)
           }}
           aria-expanded={entry.type === 'folder' ? expanded : undefined}
         >

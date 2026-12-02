@@ -19,7 +19,7 @@ interface NamedMentionSegment {
 function splitNamedMentions(
   text: string,
   names: readonly string[],
-  trigger: '@' | '%',
+  trigger: '@' | '/',
 ): NamedMentionSegment[] {
   const uniqueNames = [...new Set(names.filter(Boolean))]
     .sort((left, right) => right.length - left.length)
@@ -74,7 +74,7 @@ export function splitWorkflowMentions(
   text: string,
   workflowIds: readonly string[],
 ): WorkflowMentionSegment[] {
-  return splitNamedMentions(text, workflowIds, '%').map((segment) => ({
+  return splitNamedMentions(text, workflowIds, '/').map((segment) => ({
     value: segment.value,
     isWorkflowMention: segment.isMention,
   }))

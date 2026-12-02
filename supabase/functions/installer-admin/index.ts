@@ -4,10 +4,12 @@ import {
   mergeInstallerHistoryRows,
   type InstallerHistoryRow,
 } from '../_shared/installer-history.ts'
+import { getActiveRankReviewCase, handleRankEscalationAttempt, handleRankReviewRoute } from '../_shared/rank-review.ts'
+import { withSecureCors } from '../_shared/http-security.ts'
+import { isAllowedAnnouncementUrl, isExternalAnnouncementUrl, isHttpsUrl } from '../_shared/url-validation.ts'
+import { canLinkGithubProfileByLogin } from '../_shared/profile-link.ts'
 
 const GITHUB_API = 'https://api.github.com'
-const LITE_RELEASE_OWNER = 'joelpizza0818-blip'
-const LITE_RELEASE_REPOSITORY = 'Helix-Assitant'
 const MOBILE_RELEASE_OWNER = 'joelpizza0818-blip'
 const MOBILE_RELEASE_REPOSITORY = 'Helix-Assitant'
 const INSTALLER_RELEASE_OWNER = 'joelpizza0818-blip'
@@ -17,17 +19,10 @@ function releaseTag(version: string): string {
   return version.startsWith('v') ? version : `v${version}`
 }
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-  'Cache-Control': 'no-store',
-}
-
 function jsonResponse(status: number, body: Record<string, unknown>): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
   })
 }
 
@@ -46,7 +41,7 @@ async function authenticateGithubIdentity(
   request: Request,
   admin: ReturnType<typeof getAdminClient>,
 ): Promise<
-  | { login: string; githubId: string; displayName: string; avatarUrl: string | null }
+  | { login: string; githubId: string; authUserId: string | null; displayName: string; avatarUrl: string | null }
   | { response: Response }
 > {
   const authorization = request.headers.get('Authorization')
@@ -64,9 +59,7 @@ async function authenticateGithubIdentity(
     const identityData = githubIdentity?.identity_data
     const login = typeof identityData?.user_name === 'string'
       ? identityData.user_name
-      : typeof authUser.user_metadata.user_name === 'string'
-        ? authUser.user_metadata.user_name
-        : ''
+      : ''
     const githubId = githubIdentity?.id ?? ''
     if (!login || !githubId) {
       return { response: jsonResponse(503, { error: 'GitHub profile data is incomplete.' }) }
@@ -74,6 +67,7 @@ async function authenticateGithubIdentity(
     return {
       login: login.toLowerCase(),
       githubId: String(githubId),
+      authUserId: authUser.id,
       displayName: typeof identityData?.full_name === 'string'
         ? identityData.full_name
         : login,
@@ -116,6 +110,7 @@ async function authenticateGithubIdentity(
   return {
     login: identity.login.toLowerCase(),
     githubId: String(identity.id),
+    authUserId: null,
     displayName: identity.login,
     avatarUrl: null,
   }
@@ -139,7 +134,7 @@ const ANNOUNCEMENT_CATEGORIES = new Set([
   'COMPATIBILITY',
 ])
 const INSTALLER_PLATFORMS = new Set(['windows', 'linux', 'macos', 'android', 'ios'])
-const INSTALLER_EDITIONS = new Set(['normal', 'lite', 'mobile'])
+const INSTALLER_EDITIONS = new Set(['normal', 'mobile'])
 
 interface AnnouncementPayload {
   category: string
@@ -151,7 +146,7 @@ interface AnnouncementPayload {
 
 interface InstallerPayload {
   platform: 'windows' | 'linux' | 'macos' | 'android' | 'ios'
-  edition: 'normal' | 'lite' | 'mobile'
+  edition: 'normal' | 'mobile'
   version: string
   installerUrl: string
   checksumUrl: string
@@ -160,19 +155,6 @@ interface InstallerPayload {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function isHttpsUrl(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length > 2048) return false
-  try {
-    return new URL(value).protocol === 'https:'
-  } catch {
-    return false
-  }
-}
-
-function isAllowedAnnouncementUrl(value: string): boolean {
-  return value.startsWith('/') ? !value.startsWith('//') : isHttpsUrl(value)
 }
 
 function parseAnnouncementPayload(value: unknown): AnnouncementPayload | null {
@@ -205,7 +187,12 @@ function parseAnnouncementPayload(value: unknown): AnnouncementPayload | null {
       || (item.external !== undefined && typeof item.external !== 'boolean')
       || !isAllowedAnnouncementUrl(item.url)
     ) return null
-    links.push({ text: item.text.trim(), url: item.url, external: item.external === true })
+    const url = item.url.trim()
+    links.push({
+      text: item.text.trim(),
+      url,
+      external: isExternalAnnouncementUrl(url),
+    })
   }
 
   return {
@@ -339,15 +326,23 @@ function historyRows(releases: GitHubReleaseRecord[], profileId: string): Instal
     if (tagUrl.hostname !== 'github.com') continue
     const releaseDate = release.published_at ?? release.created_at
     const normal = release.tag_name.match(/^v(\d+\.\d+\.\d+)$/)
-    const lite = release.tag_name.match(/^lite-v(\d+\.\d+\.\d+)$/)
+    const linux = release.tag_name.match(/^desktop-linux-v(\d+\.\d+\.\d+)$/)
+    const macos = release.tag_name.match(/^desktop-macos-v(\d+\.\d+\.\d+)$/)
     const mobile = release.tag_name.match(/^mobile-v(\d+\.\d+\.\d+)$/)
-    const assetsFor = (platform: 'windows' | 'android' | 'ios', edition: 'normal' | 'lite' | 'mobile', version: string) => {
+    const assetsFor = (
+      platform: 'windows' | 'linux' | 'macos' | 'android' | 'ios',
+      edition: 'normal' | 'mobile',
+      version: string,
+    ) => {
       let installerNames: string[]
-      if (edition === 'normal') installerNames = ['HELIX-Setup.exe', `HELIX-Setup-${version}.exe`]
-      else if (edition === 'lite') installerNames = ['HELIX-Lite-Setup.exe']
-      else installerNames = platform === 'android'
-        ? ['HELIX-Mobile-arm64-v8a.apk', 'HELIX-Mobile.apk']
-        : ['HELIX-Mobile.ipa']
+      if (platform === 'windows') installerNames = ['HELIX-Setup.exe', `HELIX-Setup-${version}.exe`]
+      else if (platform === 'linux') installerNames = [
+        `HELIX-${version}-x86_64.AppImage`,
+        `HELIX-${version}-amd64.AppImage`,
+      ]
+      else if (platform === 'macos') installerNames = [`HELIX-${version}-arm64.dmg`]
+      else if (platform === 'android') installerNames = ['HELIX-Mobile-arm64-v8a.apk', 'HELIX-Mobile.apk']
+      else installerNames = ['HELIX-Mobile.ipa']
       const installerName = installerNames.find((name) => (
         findReleaseAsset(release, [name]) !== null
         && findReleaseAsset(release, [`${name}.sha256`]) !== null
@@ -369,8 +364,22 @@ function historyRows(releases: GitHubReleaseRecord[], profileId: string): Instal
     }
 
     if (normal) assetsFor('windows', 'normal', normal[1])
-    else if (lite) assetsFor('windows', 'lite', lite[1])
-    else if (mobile) {
+    else if (linux) {
+      // Linux desktop releases live in the private installer repository and
+      // ship an AppImage plus a .deb. The catalog exposes the AppImage as the
+      // primary download; the release notes link carries the rest.
+      const version = linux[1]
+      const installerName = `HELIX-${version}-x86_64.AppImage`
+      const hasAssets = findReleaseAsset(release, [installerName]) !== null
+        && findReleaseAsset(release, [`${installerName}.sha256`]) !== null
+      if (hasAssets) assetsFor('linux', 'normal', version)
+    } else if (macos) {
+      const version = macos[1]
+      const installerName = `HELIX-${version}-arm64.dmg`
+      const hasAssets = findReleaseAsset(release, [installerName]) !== null
+        && findReleaseAsset(release, [`${installerName}.sha256`]) !== null
+      if (hasAssets) assetsFor('macos', 'normal', version)
+    } else if (mobile) {
       const hasAndroid = findReleaseAsset(release, ['HELIX-Mobile-arm64-v8a.apk', 'HELIX-Mobile.apk']) !== null
       const hasIos = findReleaseAsset(release, ['HELIX-Mobile.ipa']) !== null
       if (hasAndroid || !hasIos) assetsFor('android', 'mobile', mobile[1])
@@ -380,11 +389,12 @@ function historyRows(releases: GitHubReleaseRecord[], profileId: string): Instal
   return mergeInstallerHistoryRows(rows)
 }
 
+class PrivilegedProfileLinkConflict extends Error {}
+
 async function syncUserProfile(
   admin: ReturnType<typeof getAdminClient>,
   identity: { login: string; githubId: string; displayName: string; avatarUrl: string | null },
 ): Promise<UserProfile | null> {
-  const rank = identity.login.toLowerCase() === 'joelpizza0818-blip' ? 'master-admin' : null
   const byGitHubId = await admin
     .from('github_user_roles')
     .select('profile_id, github_user_id, github_login, display_name, avatar_url, rank')
@@ -401,6 +411,9 @@ async function syncUserProfile(
       .maybeSingle()
     if (byLogin.error) throw new Error(`Could not find HELIX profile: ${byLogin.error.message}`)
     existing = byLogin.data
+    if (existing && !canLinkGithubProfileByLogin(existing, identity.githubId)) {
+      throw new PrivilegedProfileLinkConflict()
+    }
   }
 
   if (byGitHubId.data === null && !existing) {
@@ -409,9 +422,9 @@ async function syncUserProfile(
       .insert({
         github_login: identity.login,
         github_user_id: identity.githubId,
+        auth_user_id: identity.authUserId,
         display_name: identity.displayName || identity.login,
         avatar_url: identity.avatarUrl,
-        rank: rank ?? 'user',
       })
       .select('profile_id, github_user_id, github_login, display_name, avatar_url, rank')
       .single()
@@ -432,9 +445,9 @@ async function syncUserProfile(
     .update({
       github_login: identity.login,
       github_user_id: identity.githubId,
+      ...(identity.authUserId ? { auth_user_id: identity.authUserId } : {}),
       display_name: profile.display_name || identity.displayName || identity.login,
       avatar_url: identity.avatarUrl,
-      ...(rank ? { rank } : {}),
       updated_at: new Date().toISOString(),
     })
     .eq('profile_id', profile.profile_id)
@@ -523,55 +536,80 @@ async function verifyRelease(
   return { ok: true }
 }
 
-async function verifyLiteRelease(version: string): Promise<{ ok: true } | { ok: false; error: string }> {
-  const tag = `lite-v${version}`
+async function verifyDesktopRelease(
+  version: string,
+  platform: 'linux' | 'macos',
+  installerUrl: string,
+  checksumUrl: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const token = Deno.env.get('GITHUB_INSTALLER_TOKEN')
+  if (!token) {
+    return { ok: false, error: 'Private installer release access is not configured.' }
+  }
+  const tag = platform === 'linux' ? `desktop-linux-v${version}` : `desktop-macos-v${version}`
   let response: Response
   try {
     response = await fetch(
-      `${GITHUB_API}/repos/${LITE_RELEASE_OWNER}/${LITE_RELEASE_REPOSITORY}/releases/tags/${encodeURIComponent(tag)}`,
+      `${GITHUB_API}/repos/${INSTALLER_RELEASE_OWNER}/${INSTALLER_RELEASE_REPOSITORY}/releases/tags/${encodeURIComponent(tag)}`,
       {
         headers: {
           Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${token}`,
           'X-GitHub-Api-Version': '2022-11-28',
-          'User-Agent': 'HELIX-Lite-release-admin',
+          'User-Agent': 'HELIX-installer-admin',
         },
         signal: AbortSignal.timeout(8000),
       },
     )
   } catch (error) {
-    console.error('Could not verify the public HELIX Lite release:', error)
-    return { ok: false, error: 'Could not verify the HELIX Lite release right now.' }
+    console.error('Could not verify the desktop installer release:', error)
+    return { ok: false, error: 'Could not verify the desktop installer release right now.' }
   }
-  if (response.status === 404) return { ok: false, error: `HELIX Lite release ${tag} does not exist.` }
-  if (!response.ok) return { ok: false, error: `HELIX Lite release verification failed (HTTP ${response.status}).` }
+  if (response.status === 404) return { ok: false, error: `Installer release ${tag} does not exist.` }
+  if (!response.ok) return { ok: false, error: `Installer release verification failed (HTTP ${response.status}).` }
 
   const release: unknown = await response.json().catch(() => null)
   if (
-    release === null
-    || typeof release !== 'object'
-    || !('tag_name' in release)
+    !isRecord(release)
     || release.tag_name !== tag
-    || !('draft' in release)
     || release.draft !== false
-    || !('prerelease' in release)
     || release.prerelease !== false
-    || !('assets' in release)
     || !Array.isArray(release.assets)
   ) {
-    return { ok: false, error: `HELIX Lite release ${tag} returned invalid or non-stable metadata.` }
+    return { ok: false, error: `Installer release ${tag} is not a stable, published release.` }
   }
 
-  const requiredAssets = new Set(['HELIX-Lite-Setup.exe', 'HELIX-Lite-Setup.exe.sha256'])
-  for (const asset of release.assets) {
-    if (
-      asset !== null
-      && typeof asset === 'object'
-      && 'name' in asset
-      && typeof asset.name === 'string'
-    ) requiredAssets.delete(asset.name)
+  const assetBase = `https://github.com/${INSTALLER_RELEASE_OWNER}/${INSTALLER_RELEASE_REPOSITORY}/releases/download/${tag}/`
+  if (!installerUrl.startsWith(assetBase) || !checksumUrl.startsWith(assetBase)) {
+    return { ok: false, error: `Installer assets must come from release ${tag}.` }
   }
-  if (requiredAssets.size) {
-    return { ok: false, error: `HELIX Lite release ${tag} is missing its installer or SHA-256 checksum.` }
+
+  const requiredAssets = platform === 'linux'
+    ? [
+      `HELIX-${version}-x86_64.AppImage`,
+      `HELIX-${version}-x86_64.AppImage.sha256`,
+      `HELIX-${version}-amd64.deb`,
+      `HELIX-${version}-amd64.deb.sha256`,
+    ]
+    : [
+      `HELIX-${version}-arm64.dmg`,
+      `HELIX-${version}-arm64.dmg.sha256`,
+      `HELIX-${version}-arm64.zip`,
+      `HELIX-${version}-arm64.zip.sha256`,
+    ]
+  const publishedAssets = new Set(
+    release.assets
+      .filter((asset): asset is { name: string } => (
+        isRecord(asset) && typeof asset.name === 'string'
+      ))
+      .map((asset) => asset.name),
+  )
+  const missing = requiredAssets.filter((name) => !publishedAssets.has(name))
+  if (missing.length) {
+    return {
+      ok: false,
+      error: `Installer release ${tag} is missing required assets: ${missing.join(', ')}.`,
+    }
   }
   return { ok: true }
 }
@@ -664,8 +702,8 @@ function isPolicyBody(value: unknown): value is {
     && value.checkIntervalHours <= 720
 }
 
-Deno.serve(async (request: Request) => {
-  if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
+async function handleRequest(request: Request): Promise<Response> {
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204 })
   if (!['GET', 'POST', 'PUT', 'DELETE'].includes(request.method)) {
     return jsonResponse(405, { error: 'Method not allowed.' })
   }
@@ -687,6 +725,11 @@ Deno.serve(async (request: Request) => {
     if (!syncedProfile) return jsonResponse(503, { error: 'Could not load the HELIX profile.' })
     profile = syncedProfile
   } catch (error) {
+    if (error instanceof PrivilegedProfileLinkConflict) {
+      return jsonResponse(409, {
+        error: 'This GitHub login is linked to a different or privileged profile. Contact a HELIX administrator to verify account ownership.',
+      })
+    }
     console.error('Could not synchronize HELIX profile:', error)
     return jsonResponse(503, { error: 'Could not synchronize the HELIX profile.' })
   }
@@ -695,11 +738,34 @@ Deno.serve(async (request: Request) => {
   const isAdmin = profile.rank === 'admin' || profile.rank === 'master-admin'
   const routeParts = route.split('/').filter(Boolean)
 
+  const escalationAttempt = await handleRankEscalationAttempt(request, route, profile, admin)
+  if (escalationAttempt) return escalationAttempt
+
+  let securityCase
+  try {
+    securityCase = await getActiveRankReviewCase(admin, profile.profileId)
+  } catch (error) {
+    console.error('Could not load rank review status:', error)
+    return jsonResponse(503, { error: 'Could not load rank review status.' })
+  }
+
+  const securityRouteResponse = await handleRankReviewRoute(request, routeParts, profile, admin)
+  if (securityRouteResponse) return securityRouteResponse
+
   if ((route === 'authorization' || route === 'profile') && request.method === 'GET') {
     return jsonResponse(200, {
       success: true,
-      authenticated: isAdmin,
+      authenticated: isAdmin && !securityCase,
       profile,
+      securityCase,
+    })
+  }
+  if (securityCase) {
+    return jsonResponse(423, {
+      error: securityCase.status === 'permanent'
+        ? 'Admin access is permanently banned.'
+        : 'Admin access is suspended pending master-admin review.',
+      securityCase,
     })
   }
   if (route === 'profile' && request.method === 'PUT') {
@@ -776,17 +842,16 @@ Deno.serve(async (request: Request) => {
     ) {
       return jsonResponse(400, { error: 'Only user and admin ranks can be assigned.' })
     }
-    const { data, error } = await admin
-      .from('github_user_roles')
-      .update({ rank: body.rank, updated_at: new Date().toISOString() })
-      .eq('profile_id', targetProfileId)
-      .neq('rank', 'master-admin')
-      .select('profile_id, github_user_id, github_login, display_name, avatar_url, rank')
-      .maybeSingle()
+    const { data: updatedProfiles, error } = await admin.rpc('helix_set_profile_rank', {
+      p_actor_profile_id: profile.profileId,
+      p_target_profile_id: targetProfileId,
+      p_rank: body.rank,
+    })
     if (error) {
       console.error('Could not update user rank:', error.message)
       return jsonResponse(503, { error: 'Could not update the user rank.' })
     }
+    const data = Array.isArray(updatedProfiles) ? updatedProfiles[0] : null
     if (!data) return jsonResponse(404, { error: 'User profile was not found or cannot be changed.' })
     return jsonResponse(200, {
       success: true,
@@ -1061,6 +1126,7 @@ Deno.serve(async (request: Request) => {
       const { data, error } = await admin
         .from('landing_installer_catalog')
         .select('*')
+        .neq('edition', 'lite')
         .order('created_at', { ascending: false })
         .limit(2000)
       if (error) {
@@ -1148,6 +1214,9 @@ Deno.serve(async (request: Request) => {
           return jsonResponse(503, { error: 'Could not verify the installer before publishing.' })
         }
         if (!installer) return jsonResponse(404, { error: 'Installer entry was not found.' })
+        if (installer.edition === 'lite') {
+          return jsonResponse(410, { error: 'This installer channel is no longer available for publication.' })
+        }
         if (!installer.installer_url || !installer.checksum_url) {
           return jsonResponse(422, { error: 'An installer asset and SHA-256 checksum are required before publication.' })
         }
@@ -1155,16 +1224,16 @@ Deno.serve(async (request: Request) => {
           return jsonResponse(422, { error: 'Pre-releases cannot be selected for public distribution.' })
         }
         if (installer.platform === 'linux' || installer.platform === 'macos') {
-          return jsonResponse(422, {
-            error: 'Linux and macOS installers cannot be published until their packaging workflow and artifacts are verified.',
-          })
+          const verified = await verifyDesktopRelease(
+            installer.version,
+            installer.platform,
+            installer.installer_url,
+            installer.checksum_url,
+          )
+          if (!verified.ok) return jsonResponse(422, { error: verified.error })
         }
         if (installer.platform === 'windows' && installer.edition === 'normal') {
           const verified = await verifyRelease(installer.version, 'stable')
-          if (!verified.ok) return jsonResponse(422, { error: verified.error })
-        }
-        if (installer.platform === 'windows' && installer.edition === 'lite') {
-          const verified = await verifyLiteRelease(installer.version)
           if (!verified.ok) return jsonResponse(422, { error: verified.error })
         }
         if (installer.edition === 'mobile' && (installer.platform === 'android' || installer.platform === 'ios')) {
@@ -1216,7 +1285,7 @@ Deno.serve(async (request: Request) => {
         return jsonResponse(503, { error: 'Could not change installer publication state.' })
       }
       if (!current) return jsonResponse(404, { error: 'Installer entry was not found.' })
-      if (current.is_published && current.platform === 'windows' && ['normal', 'lite'].includes(current.edition)) {
+      if (current.is_published && current.platform === 'windows' && current.edition === 'normal') {
         return jsonResponse(409, { error: 'Publish a replacement Windows version before hiding this installer.' })
       }
       const { data, error } = await admin
@@ -1270,65 +1339,6 @@ Deno.serve(async (request: Request) => {
     }
 
     return jsonResponse(404, { error: 'Installer route not found.' })
-  }
-
-  if (route === 'lite-policy') {
-    if (!isAdmin) return jsonResponse(403, { error: 'Admin rank required to view HELIX Lite release policy.' })
-    if (request.method === 'GET') {
-      const { data, error } = await admin
-        .from('release_policies')
-        .select('public_version, channel, updated_at')
-        .eq('id', 'lite')
-        .maybeSingle()
-      if (error) {
-        console.error('Could not load HELIX Lite release policy:', error.message)
-        return jsonResponse(503, { error: 'Could not load the HELIX Lite release policy.' })
-      }
-      if (!data) return jsonResponse(503, { error: 'HELIX Lite release policy has not been provisioned.' })
-      return jsonResponse(200, {
-        success: true,
-        data: { publicVersion: data.public_version, channel: data.channel, updatedAt: data.updated_at },
-      })
-    }
-    if (request.method === 'PUT') {
-      if (profile.rank !== 'master-admin') {
-        return jsonResponse(403, { error: 'Master admin rank required to publish HELIX Lite releases.' })
-      }
-      const body: unknown = await request.json().catch(() => null)
-      if (
-        body === null
-        || typeof body !== 'object'
-        || !('publicVersion' in body)
-        || typeof body.publicVersion !== 'string'
-        || !/^\d+\.\d+\.\d+$/.test(body.publicVersion)
-      ) return jsonResponse(400, { error: 'HELIX Lite version must use the format major.minor.patch.' })
-
-      const verified = await verifyLiteRelease(body.publicVersion)
-      if (!verified.ok) return jsonResponse(422, { error: verified.error })
-
-      const { data, error } = await admin
-        .from('release_policies')
-        .upsert({
-          id: 'lite',
-          public_version: body.publicVersion,
-          channel: 'stable',
-          auto_update: true,
-          check_interval_hours: 24,
-          updated_by_user_id: auth.githubId,
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'id' })
-        .select('public_version, channel, updated_at')
-        .single()
-      if (error) {
-        console.error('Could not save HELIX Lite release policy:', error.message)
-        return jsonResponse(503, { error: 'Could not save the HELIX Lite release policy.' })
-      }
-      return jsonResponse(200, {
-        success: true,
-        data: { publicVersion: data.public_version, channel: data.channel, updatedAt: data.updated_at },
-      })
-    }
-    return jsonResponse(405, { error: 'Method not allowed.' })
   }
 
   if (!isAdmin) {
@@ -1472,4 +1482,9 @@ Deno.serve(async (request: Request) => {
   }
 
   return jsonResponse(404, { error: 'Admin route not found.' })
+}
+
+Deno.serve(async (request) => {
+  const response = await handleRequest(request)
+  return withSecureCors(request, response, 'GET, POST, PUT, DELETE, OPTIONS')
 })

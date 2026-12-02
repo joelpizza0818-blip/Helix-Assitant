@@ -2,4 +2,5 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 WebSocketChannel connectAuthenticatedWebSocket(Uri uri, String token) =>
-    IOWebSocketChannel.connect(uri, headers: <String, String>{'Authorization': 'Bearer $token'});
+    IOWebSocketChannel.connect(uri,
+        headers: <String, String>{'Authorization': 'Bearer $token'});

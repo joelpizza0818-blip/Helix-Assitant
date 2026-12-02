@@ -76,18 +76,21 @@ test('browser extension resolves label selectors to associated form controls', a
     'HTMLElement',
     'isVisibleControl',
     'controlElementsById',
+    'queryAllVisibleDocuments',
     `${contentScript.slice(start, end)}; return findControlElement;`,
   ) as (
     document: typeof mockDocument,
     HTMLElement: typeof MockHTMLElement,
     isVisibleControl: (element: unknown) => boolean,
     controlElementsById: Map<string, unknown>,
+    queryAllVisibleDocuments: (selector: string) => unknown[],
   ) => (selector: string) => unknown
   const resolveControl = createResolver(
     mockDocument,
     MockHTMLElement,
     () => true,
     new Map(),
+    () => controls,
   )
 
   assert.equal(resolveControl('label=Email address'), field)

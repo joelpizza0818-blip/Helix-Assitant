@@ -11,6 +11,10 @@ class SecurePairingStore {
   static const _identityKey = 'helix.mobile.identity_key_pem';
   static const _fingerprintKey = 'helix.mobile.host_fingerprint';
   static const _autoConnectKey = 'helix.mobile.auto_connect';
+  static const _historyKeyPrefix = 'helix.mobile.conversation_history.';
+  static const _maxHistoryMessages = 40;
+  static const _maxHistoryMessageCharacters = 4000;
+  static const _maxHistoryCharacters = 40000;
 
   static const FlutterSecureStorage _storage = FlutterSecureStorage();
 
@@ -150,6 +154,77 @@ class SecurePairingStore {
     );
   }
 
+  Future<List<Map<String, String>>> loadConversationHistory(
+      String sessionId) async {
+    final key = _conversationHistoryKey(sessionId);
+    final raw = await _storage.read(key: key);
+    if (raw == null) return const [];
+    final decoded = jsonDecode(raw);
+    if (decoded is! List || decoded.length > _maxHistoryMessages) {
+      throw const FormatException(
+          'Saved HELIX conversation history is invalid.');
+    }
+    var totalCharacters = 0;
+    final history = <Map<String, String>>[];
+    for (final entry in decoded) {
+      if (entry is! Map<String, dynamic> ||
+          !{'user', 'assistant'}.contains(entry['role']) ||
+          entry['content'] is! String ||
+          (entry['content'] as String).length > _maxHistoryMessageCharacters) {
+        throw const FormatException(
+            'Saved HELIX conversation history is invalid.');
+      }
+      totalCharacters += (entry['content'] as String).length;
+      if (totalCharacters > _maxHistoryCharacters) {
+        throw const FormatException(
+            'Saved HELIX conversation history is too large.');
+      }
+      history.add({
+        'role': entry['role'] as String,
+        'content': entry['content'] as String,
+      });
+    }
+    return history;
+  }
+
+  Future<void> saveConversationHistory(
+    String sessionId,
+    List<Map<String, String>> history,
+  ) async {
+    final key = _conversationHistoryKey(sessionId);
+    if (history.length > _maxHistoryMessages) {
+      throw ArgumentError.value(history.length, 'history', 'Too many messages');
+    }
+    var totalCharacters = 0;
+    for (final entry in history) {
+      if (!{'user', 'assistant'}.contains(entry['role']) ||
+          entry['content'] == null ||
+          entry['content']!.length > _maxHistoryMessageCharacters) {
+        throw const FormatException('HELIX conversation history is invalid.');
+      }
+      totalCharacters += entry['content']!.length;
+      if (totalCharacters > _maxHistoryCharacters) {
+        throw const FormatException('HELIX conversation history is too large.');
+      }
+    }
+    if (history.isEmpty) {
+      await _storage.delete(key: key);
+      return;
+    }
+    await _storage.write(key: key, value: jsonEncode(history));
+  }
+
+  Future<void> removeConversationHistory(String sessionId) async {
+    await _storage.delete(key: _conversationHistoryKey(sessionId));
+  }
+
+  String _conversationHistoryKey(String sessionId) {
+    if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(sessionId)) {
+      throw ArgumentError.value(sessionId, 'sessionId', 'Invalid session ID');
+    }
+    return '$_historyKeyPrefix$sessionId';
+  }
+
   Future<List<SavedMobilePairing>> _loadAllWithoutMigration() async {
     final raw = await _storage.read(key: _pairingsKey);
     if (raw == null) return [];
@@ -186,7 +261,12 @@ class SecurePairingStore {
       _storage.write(key: _autoConnectKey, value: enabled.toString());
 
   Future<void> clear() async {
+    final all = await _storage.readAll();
+    final historyDeletes = all.keys
+        .where((key) => key.startsWith(_historyKeyPrefix))
+        .map((key) => _storage.delete(key: key));
     await Future.wait([
+      ...historyDeletes,
       _storage.delete(key: _tokenKey),
       _storage.delete(key: _pairingsKey),
       _storage.delete(key: _relayUrlKey),

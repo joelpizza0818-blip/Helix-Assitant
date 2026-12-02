@@ -18,6 +18,15 @@ Las respuestas correlacionadas usan `request_id` y contienen `payload` o `error`
 {"type":"agent_message","payload":{"text":"..."}}
 ```
 
+Para seleccionar modelos, la conexión SSH consulta `GET_MODELS`. En Relay,
+Mobile envía `MODELS_REQUEST` con `correlation_id` y recibe
+`models_response`; el relay solo permite metadatos de modelos keyless
+disponibles (`id`, `provider`, `display_name` y `capabilities.cost_tier`).
+Para aplicar uno, envía `MODEL_SELECTION_REQUEST` con el `model_id`,
+`provider_id` y otro `correlation_id`; Desktop vuelve a comprobar que el modelo
+siga disponible antes de guardar únicamente `default_model` y
+`preferred_provider`. La operación termina con `model_selection_response`.
+
 ## Requests disponibles inicialmente
 
 - `GET_TASKS`

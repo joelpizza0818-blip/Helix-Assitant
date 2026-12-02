@@ -1,11 +1,13 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from 'react'
 import type { ProjectGraph, ProjectGraphEdge, ProjectGraphNode } from '../../../types/global'
+import { getUserFacingError } from '../../../lib/userError'
 import './ProjectGraphEditor.css'
 
 interface Props {
   projectId: string | null
   graphType?: 'project' | 'general'
+  onOpenFile?: (relativePath: string) => void
 }
 
 interface GraphPoint {
@@ -222,7 +224,7 @@ function fitCamera(points: Map<string, GraphPoint>): GraphCamera {
 }
 
 const ProjectGraphEditor = forwardRef<ProjectGraphEditorHandle, Props>(function ProjectGraphEditor(
-  { projectId, graphType = 'project' },
+  { projectId, graphType = 'project', onOpenFile },
   ref,
 ) {
   const [graph, setGraph] = useState<ProjectGraph | null>(null)
@@ -269,7 +271,12 @@ const ProjectGraphEditor = forwardRef<ProjectGraphEditorHandle, Props>(function 
         setSelectedNodeId(null)
       })
       .catch((reason: unknown) => {
-        if (active) setError(reason instanceof Error ? reason.message : 'Could not load the project graph.')
+        if (active) {
+          setError(getUserFacingError(
+            reason,
+            'No se pudo cargar el gráfico del proyecto. Comprueba la conexión e inténtalo de nuevo.',
+          ))
+        }
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -430,7 +437,10 @@ const ProjectGraphEditor = forwardRef<ProjectGraphEditorHandle, Props>(function 
       setPositions(nextPositions)
       setSavedPositions(new Map(nextPositions))
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not save the project graph.')
+      setError(getUserFacingError(
+        reason,
+        'No se pudo guardar el gráfico del proyecto. Comprueba la conexión e inténtalo de nuevo.',
+      ))
     } finally {
       setBusy(false)
     }
@@ -672,6 +682,11 @@ const ProjectGraphEditor = forwardRef<ProjectGraphEditorHandle, Props>(function 
                       setSelectedNodeId(node.node_id)
                       setSelectedEdgeId(null)
                     }}
+                    onDoubleClick={() => {
+                      if (node.type === 'file' && node.relative_path) {
+                        onOpenFile?.(node.relative_path)
+                      }
+                    }}
                     onPointerDown={(event) => beginNodeDrag(event, node.node_id)}
                     onPointerEnter={() => setHoveredNodeId(node.node_id)}
                     onPointerLeave={() => {
@@ -681,6 +696,9 @@ const ProjectGraphEditor = forwardRef<ProjectGraphEditorHandle, Props>(function 
                       if (event.key === 'Enter' || event.key === ' ') {
                         setSelectedNodeId(node.node_id)
                         setSelectedEdgeId(null)
+                        if (event.key === 'Enter' && node.type === 'file' && node.relative_path) {
+                          onOpenFile?.(node.relative_path)
+                        }
                       }
                     }}
                   >

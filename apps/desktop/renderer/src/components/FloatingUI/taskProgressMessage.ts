@@ -22,6 +22,13 @@ export function getTaskProgressMessage(
   if (!Number.isFinite(startedAt)) return label
   const elapsed = Math.max(0, now - startedAt)
 
+  if (task.execution_summary.progress_label && task.execution_summary.progress_label !== 'Thinking…') {
+    if (elapsed >= EXTENDED_TASK_NOTICE_MS) {
+      return `${task.execution_summary.progress_label} (tarea compleja...)`
+    }
+    return task.execution_summary.progress_label
+  }
+
   if (elapsed >= EXTENDED_TASK_NOTICE_MS) {
     return 'This is a complex task. HELIX is still working; check the task details for its current step.'
   }

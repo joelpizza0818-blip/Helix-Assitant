@@ -43,6 +43,9 @@ VIRTUAL_CURSOR_INJECTION_JS = """
         (document.documentElement || document).appendChild(host);
         const cursor = shadow.querySelector('.cursor');
         const pulse = shadow.querySelector('.pulse');
+        // Closed shadow roots are not reachable from the outside. Keep a direct
+        // reference on the host so DOM diagnostics can read the cursor transform.
+        host.__helixCursor = cursor;
         window.__helixMoveCursor = (x, y) => {
             cursor.style.opacity = '1';
             cursor.style.transform = `translate3d(${x}px,${y}px,0)`;

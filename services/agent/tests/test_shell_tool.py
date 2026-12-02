@@ -99,24 +99,26 @@ async def test_bash_command_uses_bash_command_interpreter(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_default_shell_delegates_to_native_os_adapter(monkeypatch):
-    adapter = SimpleNamespace(
-        execute_command=lambda command: {
-            "stdout": f"adapter:{command}",
-            "stderr": "",
-            "exit_code": 0,
-        }
+async def test_default_shell_runs_in_resolved_user_directory(monkeypatch, tmp_path):
+    process = SimpleNamespace(
+        communicate=AsyncMock(return_value=(b"ok", b"")),
+        returncode=0,
     )
-    monkeypatch.setattr(shell_tool_module, "get_os_adapter", lambda: adapter)
-    create_process = AsyncMock()
+    create_process = AsyncMock(return_value=process)
     monkeypatch.setattr(shell_tool_module.asyncio, "create_subprocess_exec", create_process)
 
     tool = ShellTool()
+    tool.configure({"workspace_dir": str(tmp_path)})
     result = await tool.execute_command("echo adapter")
 
-    assert result.stdout == "adapter:echo adapter"
+    assert result.stdout == "ok"
     assert result.exit_code == 0
-    create_process.assert_not_awaited()
+    assert result.cwd == str(tmp_path)
+    create_process.assert_awaited_once()
+    call_kwargs = create_process.await_args.kwargs
+    assert call_kwargs["cwd"] == str(tmp_path)
+    assert call_kwargs["env"] is not None
+    assert "HELIX_WS_TOKEN" not in call_kwargs["env"]
 
 
 @pytest.mark.asyncio
@@ -128,15 +130,12 @@ async def test_shell_tool_keeps_subprocess_path_for_sandbox(monkeypatch):
     create_process = AsyncMock(return_value=process)
     monkeypatch.setattr(shell_tool_module.asyncio, "create_subprocess_exec", create_process)
     monkeypatch.setattr(shell_tool_module.shutil, "which", lambda name: "/usr/bin/bash" if name == "bash" else None)
-    adapter = SimpleNamespace(execute_command=AsyncMock())
-    monkeypatch.setattr(shell_tool_module, "get_os_adapter", lambda: adapter)
 
     tool = ShellTool()
     tool.configure({"sandbox_enabled": True, "shell_type": "bash"})
     result = await tool.execute_command("echo sandbox")
 
     assert result.stdout == "sandbox"
-    adapter.execute_command.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -153,7 +152,7 @@ async def test_windows_cmd_is_not_run_on_non_windows_os(monkeypatch):
 
     result = await ShellTool().execute_command("dir", shell_type="cmd")
 
-    assert result.exit_code == -1
+    assert result.exit_code == 127
     assert "not available on this operating system" in result.stderr
     create_process.assert_not_awaited()
 

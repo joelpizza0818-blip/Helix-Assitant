@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { UpdaterStatus } from '../../../types/global'
+import { getUserFacingError } from '../../../lib/userError'
 import './UpdateSection.css'
 
 const INITIAL_STATUS: UpdaterStatus = { status: 'unsupported' }
@@ -30,8 +31,6 @@ function isUpdaterStatus(value: unknown): value is UpdaterStatus {
 export default function UpdateSection() {
   const [status, setStatus] = useState<UpdaterStatus>(INITIAL_STATUS)
   const [busy, setBusy] = useState(false)
-  const isTauriLite = '__TAURI_INTERNALS__' in window
-
   useEffect(() => window.helix.onUpdaterStatus((value) => {
     if (isUpdaterStatus(value)) setStatus(value)
   }), [])
@@ -50,7 +49,10 @@ export default function UpdateSection() {
     } catch (cause) {
       setStatus({
         status: 'error',
-        message: cause instanceof Error ? cause.message : 'Could not check for updates.',
+        message: getUserFacingError(
+          cause,
+          'No se pudo comprobar si hay actualizaciones. Comprueba tu conexión e inténtalo de nuevo.',
+        ),
       })
     } finally {
       setBusy(false)
@@ -64,7 +66,10 @@ export default function UpdateSection() {
     } catch (cause) {
       setStatus({
         status: 'error',
-        message: cause instanceof Error ? cause.message : 'Could not download the update.',
+        message: getUserFacingError(
+          cause,
+          'No se pudo descargar la actualización. Comprueba tu conexión y el espacio disponible e inténtalo de nuevo.',
+        ),
       })
     } finally {
       setBusy(false)
@@ -89,7 +94,14 @@ export default function UpdateSection() {
       case 'downloaded':
         return <p role="status">Version {status.version} is ready to install.</p>
       case 'error':
-        return <p className="toolbox-error" role="alert">{status.message}</p>
+        return (
+          <p className="toolbox-error" role="alert">
+            {getUserFacingError(
+              status.message,
+              'No se pudo completar la actualización. Comprueba tu conexión e inténtalo de nuevo.',
+            )}
+          </p>
+        )
       case 'unsupported':
         return <p role="status">Updates are available in the installed Windows version of HELIX.</p>
     }
@@ -119,9 +131,7 @@ export default function UpdateSection() {
           </button>
         )}
         <p className="text-xs text-muted updates__note">
-          {isTauriLite
-            ? 'HELIX Lite checks only its separate lite-v release channel. The installer is unsigned; verify its SHA-256 release asset. Download and installation require your action.'
-            : 'Updates are checked automatically when HELIX starts. Installation happens only after you choose to restart.'}
+          Updates are checked automatically when HELIX starts. Installation happens only after you choose to restart.
         </p>
       </div>
     </section>

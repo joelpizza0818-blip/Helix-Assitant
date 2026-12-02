@@ -1,6 +1,7 @@
 import chalk from 'chalk';
 import type { AgentClient } from '../client/agent-client';
 import { CYAN, GREEN, RED, YELLOW, GRAY, BOLD, DIM } from '../ui/colors';
+import { getUserFacingError } from '../ui/userError';
 
 export async function handleBrowserCommand(
   client: AgentClient,
@@ -12,10 +13,14 @@ export async function handleBrowserCommand(
 
   if (subCommand === 'open' && targetUrl) {
     console.log(CYAN(`\n  Solicitando al agente abrir en navegador: ${targetUrl}...`));
-    client.sendUserText(
+    const sent = client.sendUserText(
       `Por favor abre la siguiente URL en el navegador: ${targetUrl}`,
       `cli_browser_${Date.now()}`
     );
+    if (!sent) {
+      console.log(RED('  ✖ No se pudo enviar la solicitud. Comprueba la conexión con HELIX e inténtalo de nuevo.\n'));
+      return;
+    }
     console.log(GREEN(`  ✔ Comando enviado al agente.\n`));
     return;
   }
@@ -35,6 +40,6 @@ export async function handleBrowserCommand(
     console.log(`    ${CYAN('/browser open <url>')}   ${DIM('- Abrir URL con el agente')}`);
     console.log(`    ${CYAN('/browser live [on|off]')} ${DIM('- Alternar la vista ASCII de capturas')}\n`);
   } catch (err) {
-    console.log(RED(`  Error al consultar estado del navegador: ${(err as Error).message}\n`));
+    console.log(RED(`  ${getUserFacingError(err, 'No se pudo consultar el estado del navegador. Comprueba que HELIX esté conectado e inténtalo de nuevo.')}\n`));
   }
 }

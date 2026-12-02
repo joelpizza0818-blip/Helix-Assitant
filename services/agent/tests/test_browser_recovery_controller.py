@@ -56,6 +56,8 @@ def test_recovery_controller_does_not_claim_mutation_for_read_only_actions():
     message = BrowserRecoveryController.user_message(failure)
     assert message.startswith("No automatic retry was attempted.")
     assert "choose a different safe strategy" in message
+    assert "reconnect the selected browser target" in message
+    assert "Playwright" not in message
 
 
 def test_recovery_controller_warns_close_may_have_completed():

@@ -201,7 +201,7 @@ class LinuxAdapter(BaseOSAdapter):
                 pass
 
         logger.warning("Notification fallback to stdout.")
-        print(f"NOTIFICATION: {title} - {message}")
+        logger.info("NOTIFICATION: %s - %s", title, message)
 
     def set_environment_variable(
         self, name: str, value: str, scope: str = "user"

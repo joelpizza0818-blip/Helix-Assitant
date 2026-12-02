@@ -14,7 +14,7 @@ interface Release {
   date: string;
   title: string;
   summary: string;
-  editions: ('Normal' | 'Lite' | 'CLI' | 'Mobile')[];
+  editions: ('Normal' | 'CLI' | 'Mobile')[];
   changes: string[];
   platform?: InstallerPlatform;
   installerUrl?: string;
@@ -27,7 +27,7 @@ function platformLabel(platform: InstallerPlatform): string {
 }
 
 function releaseFromInstaller(installer: LandingInstaller): Release {
-  const edition = { normal: 'Normal', lite: 'Lite', mobile: 'Mobile' }[installer.edition] as Release['editions'][number]
+  const edition = installer.edition === 'normal' ? 'Normal' : 'Mobile'
   const platform = platformLabel(installer.platform)
   return {
     version: installer.version,
@@ -89,6 +89,41 @@ function cleanMarkdownChanges(body: string): string[] {
   return [body.trim().slice(0, 160)];
 }
 
+const CURRENT_RELEASE_NOTES: Release[] = [
+  {
+    version: '0.10.0',
+    tag: 'PUBLISHED RELEASE',
+    date: 'November 2026',
+    title: 'HELIX Mobile v0.10.0 · Android',
+    summary: 'El cliente móvil muestra el avance de conexión e incorpora un informe de diagnóstico copiable para investigar fallos de pairing y WebSocket.',
+    editions: ['Mobile'],
+    changes: [
+      'Stepper visible para preparación, aprobación o túnel SSH, conexión y reconexión.',
+      'Informe copiable con fases, errores y códigos/motivos de cierre saneados; excluye tokens, QR y la URL completa.',
+      'Mejora la observabilidad, pero no afirma resolver todos los ciclos de reconexión; falta validar en un teléfono físico.',
+      'APK universal y variantes Android firmadas, con checksums SHA-256 en GitHub Releases.',
+    ],
+    platform: 'android',
+    releaseUrl: 'https://github.com/joelpizza0818-blip/Helix-Assitant/releases/tag/mobile-v0.10.0',
+  },
+  {
+    version: '0.9.2',
+    tag: 'PUBLISHED RELEASE',
+    date: 'November 2026',
+    title: 'HELIX Mobile v0.9.2 · Android',
+    summary: 'The Android app can select keyless models available on its paired HELIX Desktop.',
+    editions: ['Mobile'],
+    changes: [
+      'Browse and select available keyless provider models from the mobile chat.',
+      'SSH applies the selection to the paired Desktop configuration.',
+      'Relay use requires an updated paired Desktop and a redeployed compatible Worker.',
+      'Signed Android APK variants are published with SHA-256 checksums.',
+    ],
+    platform: 'android',
+    releaseUrl: 'https://github.com/joelpizza0818-blip/Helix-Assitant/releases/tag/mobile-v0.9.2',
+  },
+];
+
 const DEFAULT_RELEASES: Release[] = [
   {
     version: '0.2.13',
@@ -101,7 +136,7 @@ const DEFAULT_RELEASES: Release[] = [
       'Corrección del manejo de caracteres no ASCII en respuestas JSON de MCP.',
       'Mejoras en el arranque del agente Python y en la configuración de dependencias.',
       'Instalador Windows x64 publicado con checksum SHA-256 verificado.',
-      'La publicación del canal Lite y del paquete CLI debe verificarse de forma independiente.',
+      'La publicación del paquete CLI se verifica de forma independiente.',
     ],
   },
   {
@@ -109,9 +144,9 @@ const DEFAULT_RELEASES: Release[] = [
     date: 'October 2026',
     title: 'HELIX v0.2.12 — Proveedores y releases separados',
     summary: 'Se corrigió la conversión de nombres de herramientas para Google y se mejoró la clasificación de errores de cuota, facturación y disponibilidad.',
-    editions: ['Normal', 'Lite', 'CLI'],
+    editions: ['Normal', 'CLI'],
     changes: [
-      'Normal y Lite cuentan con releases externas verificadas.',
+      'La release de escritorio cuenta con assets externos verificados.',
       'helix-assistant-cli@0.2.12 quedó publicado como latest en npm.',
       'La conversación real con Google recibió 429 por cuota agotada; no se presenta como una prueba exitosa del proveedor.',
     ],
@@ -121,26 +156,13 @@ const DEFAULT_RELEASES: Release[] = [
     date: 'October 2026',
     title: 'HELIX v0.2.4 — Percepción & Admin Logs',
     summary: 'Se incorporaron los modelos locales de voz y gestos al runtime empaquetado y se añadieron registros administrativos en desktop.',
-    editions: ['Normal', 'Lite', 'CLI'],
+    editions: ['Normal', 'CLI'],
     changes: [
       'Empaquetado integral y resolución dinámica de modelos de IA (MediaPipe HandLandmarker y OpenWakeWord).',
       'Nuevo subsistema de Registros del Sistema (Admin Logs) con consola interactiva en tiempo real para administradores.',
       'Buffer circular de 2000 líneas en Electron y persistencia rotativa a agent.log y helix.log.',
       'Blindaje de codificación y compatibilidad multiplataforma en terminales para helix-assistant-cli (PowerShell, CMD, Bash).',
       'Corrección de permisos multimedia en Electron para entornos empaquetados Windows (orígenes Chromium locales).',
-    ],
-  },
-  {
-    version: '0.2.2',
-    tag: 'LITE CHANNEL HISTORY',
-    date: 'October 2026',
-    title: 'HELIX Lite v0.2.2 (Tauri)',
-    summary: 'Release del canal Lite para Windows x64 con verificación de integridad y degradación ante sesiones remotas sin hardware disponible.',
-    editions: ['Lite'],
-    changes: [
-      'Canal de release independiente para instalador Windows x64 NSIS con arquitectura Rust/Tauri ultraligera.',
-      'Degradación elegante ante sesiones remotas de Windows (RDP/ICA) en motores de visión y voz.',
-      'Verificación de integridad con distribución de sumas de comprobación SHA-256 oficiales.',
     ],
   },
   {
@@ -172,7 +194,17 @@ export function FeaturesPage() {
     const controller = new AbortController();
     fetchPublicReleaseHistory(controller.signal)
       .then((installers) => {
-        if (active) setReleases(installers.map(releaseFromInstaller));
+        if (active) {
+          const currentKeys = new Set(CURRENT_RELEASE_NOTES.map(
+            (release) => `${release.version}:${release.platform ?? ''}`,
+          ));
+          const publishedReleases = installers
+            .map(releaseFromInstaller)
+            .filter((release) => !currentKeys.has(
+              `${release.version}:${release.platform ?? ''}`,
+            ));
+          setReleases([...CURRENT_RELEASE_NOTES, ...publishedReleases]);
+        }
       })
       .catch((loadError: unknown) => {
         if (active && !controller.signal.aborted) {
@@ -209,7 +241,9 @@ export function FeaturesPage() {
         setNotifyEmail('');
       } else {
         setNotifyStatus('error');
-        setNotifyMessage(data?.error || 'Could not register the subscription.');
+        setNotifyMessage(
+          'No se pudo registrar la suscripción. Comprueba tu dirección de correo e inténtalo de nuevo.',
+        );
       }
     } catch (error: unknown) {
       console.error('Could not register for HELIX release updates.', error);
@@ -267,7 +301,7 @@ export function FeaturesPage() {
             <span className="features-eyebrow">VERSION HISTORY & PATCHES</span>
             <h1>What's New in HELIX</h1>
             <p>
-              Published versions across HELIX Desktop, Mobile, Lite, and other supported channels.
+              Published versions across HELIX Desktop, Mobile, and other supported channels.
             </p>
             {releaseError && <p className="features-release-error" role="alert">{releaseError}</p>}
             {!releaseError && releases.length === 0 && <p className="features-release-empty">No installer versions have been selected for public distribution yet.</p>}

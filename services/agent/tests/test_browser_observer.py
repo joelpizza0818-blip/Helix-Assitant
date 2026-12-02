@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -274,3 +275,34 @@ def test_playwright_managed_channel_uses_visible_default_even_if_legacy_setting_
     })
 
     assert BrowserSession().headless is False
+
+
+@pytest.mark.asyncio
+async def test_browser_session_rejects_cdp_when_companion_mode_is_active(monkeypatch):
+    connect_over_cdp = AsyncMock()
+    playwright = SimpleNamespace(
+        chromium=SimpleNamespace(connect_over_cdp=connect_over_cdp),
+        stop=AsyncMock(),
+    )
+    async_playwright = SimpleNamespace(start=AsyncMock(return_value=playwright))
+    monkeypatch.setitem(
+        sys.modules,
+        "playwright",
+        SimpleNamespace(async_api=SimpleNamespace(async_playwright=async_playwright)),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "playwright.async_api",
+        SimpleNamespace(async_playwright=lambda: async_playwright),
+    )
+    monkeypatch.setenv("HELIX_BROWSER_CONTROL_MODE", "extension")
+    monkeypatch.setattr(BrowserSession, "default_browser_target", "isolated")
+    session = BrowserSession(headless=True)
+    session.browser_target = "main"
+
+    with pytest.raises(RuntimeError, match=r"Playwright/CDP is disabled in this mode"):
+        await session.start()
+
+    connect_over_cdp.assert_not_awaited()
+    playwright.stop.assert_awaited_once()
+    assert os.environ["HELIX_BROWSER_CONTROL_MODE"] == "extension"

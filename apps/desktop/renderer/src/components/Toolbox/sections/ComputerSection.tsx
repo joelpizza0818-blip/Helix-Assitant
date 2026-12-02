@@ -31,7 +31,11 @@ export default function ComputerSection({ settings, onSave }: Props) {
     <div className="toolbox-section">
       <h2 className="toolbox-section__title">Computer Control & Screen Automation</h2>
       <p className="toolbox-section__desc">
-        Configure screen analysis, native window management, mouse coordinates, and keyboard automation. Direct input is executed through isolated OS tools with safety constraints.
+        HELIX controls the user's entire Windows desktop through the Computer
+        Use Runtime: full-desktop capture, a synchronized orange cursor that
+        replaces the system pointer while a session is active, physical input
+        with verification, and Esc to stop. There is no isolated desktop or
+        preview window.
       </p>
 
       {/* ── Screen Capture & Display Settings ──────────────────── */}
@@ -48,7 +52,7 @@ export default function ComputerSection({ settings, onSave }: Props) {
           <label className="form-label">
             On-demand screen capture + accessibility (UI Automation)
             <small className="toolbox-section__desc screen-vision-description">
-              Lets HELIX decide whether to capture a screen observation for a request, and captures when you explicitly ask it to inspect the screen. No continuous capture. The image and accessibility data may be sent to your selected AI provider.
+              Allows screen capture when you explicitly ask HELIX to inspect the screen. It does not let the model decide to capture on other requests; enable the separate model-decision option for that. No continuous capture. The image and accessibility data may be sent to your selected AI provider.
             </small>
           </label>
           <label className="toggle">

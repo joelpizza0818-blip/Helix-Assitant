@@ -16,6 +16,8 @@ La interfaz móvil no es una copia reducida de Toolbox. Es un control remoto de 
 - controles grandes para uso táctil y targets mínimos de 44dp;
 - una acción primaria por pantalla;
 - estados de conexión siempre visibles, nunca solo por color;
+- durante conexión o reconexión, mostrar un stepper con la fase de preparación, aprobación o túnel y apertura del canal;
+- ofrecer “Copiar diagnóstico” ante errores, sin incluir tokens, QR ni URL completa;
 - soporte de texto escalado, lector de pantalla, contraste y reduced motion;
 - no mostrar tokens, rutas locales ni datos internos del agente en la UI.
 

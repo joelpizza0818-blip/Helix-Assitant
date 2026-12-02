@@ -6,7 +6,7 @@ This document describes the current runtime boundaries and contracts. It is an i
 
 ```text
 ┌──────────────────────────────────────────────────────────────┐
-│ User interfaces: Electron/React · Tauri/Rust Lite · CLI       │
+│ User interfaces: Electron/React · CLI                          │
 └───────────────────────────────┬──────────────────────────────┘
                                 │ local authenticated WebSocket
                                 │ 127.0.0.1:8765
@@ -27,7 +27,6 @@ The Express/Prisma server, Supabase Edge Functions, and landing are separate ser
 |---|---|---|
 | Electron main/preload | Window lifecycle, tray, IPC allowlist, Python process lifecycle | Native desktop boundary |
 | React renderer | Conversation, tasks, settings and Toolbox UI | No direct Node access |
-| Tauri shell | Lightweight desktop shell and Rust bridge | Native desktop boundary |
 | CLI | Terminal client and interactive commands | User terminal boundary |
 | Python agent | Tasks, planning, model calls, tools and events | Local execution boundary |
 | Permission manager | Risk classification, confirmation and denial | Safety gate before effects |
@@ -35,7 +34,7 @@ The Express/Prisma server, Supabase Edge Functions, and landing are separate ser
 | Perception | Optional voice, screen, camera and gesture signals | Hardware/privacy boundary |
 | Express/Prisma | Accounts, settings, tasks, models and update subscriptions | Network/database boundary |
 
-On Electron Desktop, the optional `gesture_window_sequence_enabled` setting makes the pointing-up gesture open the floating chat, Toolbox settings, and subagent window in that order. The closed-fist gesture hides the last visible window in reverse order. Disabling the setting preserves the existing two-window gesture behavior. This sequence is not supported by the Tauri shell, which does not expose the subagent window.
+On Electron Desktop, the optional `gesture_window_sequence_enabled` setting makes the pointing-up gesture open the floating chat, Toolbox settings, and subagent window in that order. The closed-fist gesture hides the last visible window in reverse order. Disabling the setting preserves the existing two-window gesture behavior.
 
 ## Request lifecycle
 
@@ -68,7 +67,7 @@ Voice responses have Markdown presentation syntax removed before text-to-speech 
 ## Security invariants
 
 - The renderer does not receive unrestricted Node.js access.
-- System and critical actions require human confirmation, including automatic modes.
+- System and critical actions require human confirmation in Always Ask, Smart Approval, and Auto Approve. Only the explicit Allow All mode bypasses confirmation prompts; shell validation still rejects encoded, elevated, and dynamic-execution command forms.
 - Tool subprocesses receive a sanitized environment and reject disallowed command forms.
 - External MCP URLs are not an implicit capability; local stdio servers are the supported boundary.
 - Credentials are never written to logs, prompts, documentation, or release notes.

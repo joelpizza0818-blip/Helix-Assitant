@@ -49,6 +49,10 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
+          # Fijado a la version verificada en local. Flutter 3.50 marca como
+          # deprecado package:flutter/material.dart y `flutter analyze` falla
+          # con avisos informativos antes de una migracion planificada.
+          flutter-version: '3.47.7'
           channel: stable
           cache: true
 
@@ -169,6 +173,13 @@ jobs:
           name: HELIX Mobile ${{ github.ref_name }}
           body: |
             ### HELIX Mobile ${{ github.ref_name }}
+
+            - Conserva el historial de conversación por sesión de forma segura.
+            - Renderiza respuestas Markdown y presenta tarjetas interactivas para preguntas y permisos.
+            - Permite solicitar la ejecución remota de comandos de shell en HELIX Desktop; la ejecución respeta la confirmación de seguridad del Desktop.
+            - Mantiene el stepper de conexión y los diagnósticos saneados de pairing/transporte.
+            - Incluye el enrutamiento compatible de eventos entre Mobile, el relay y HELIX Desktop.
+            - Las funciones remotas requieren HELIX Desktop 0.9.2 o posterior y el relay actualizado.
 
             ${{ secrets.ANDROID_KEYSTORE_B64 != '' && '✅ APK firmado con clave de distribución oficial de HELIX.' || '⚠️ APK firmado con clave debug (sin firma oficial de distribución).' }}
 
