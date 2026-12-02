@@ -211,10 +211,12 @@ def _settings(**overrides):
 
 
 def _engine(backend=None, **overrides):
-    return ComputerUseEngine(
+    engine = ComputerUseEngine(
         backend=backend or FakeBackend(),
         settings=_settings(**overrides),
     )
+    engine.platform = lambda: "windows"
+    return engine
 
 
 def _element(engine, role):
