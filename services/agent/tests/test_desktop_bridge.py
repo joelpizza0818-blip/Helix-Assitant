@@ -1228,6 +1228,88 @@ async def test_mobile_user_text_preserves_verified_device_context(request_handle
 
 
 @pytest.mark.asyncio
+async def test_mobile_shell_request_preserves_history_and_shell_intent(request_handler):
+    events = []
+
+    async def capture(event_name, payload):
+        events.append((event_name, payload))
+
+    await request_handler.task_manager.event_bus.subscribe("USER_TEXT", capture)
+    device_id = "abcdefghijklmnopqrstuvwxyz123456"
+    await request_handler.dispatch({
+        "type": "USER_TEXT",
+        "payload": {
+            "text": "Execute this exact shell command",
+            "conversation_id": f"mobile_{device_id}",
+            "conversation_history": [
+                {"role": "user", "content": "Earlier request"},
+                {"role": "assistant", "content": "Earlier result"},
+            ],
+            "input_source": "mobile",
+            "source_device_id": device_id,
+            "mobile_shell_command": True,
+        },
+    })
+
+    assert events == [("USER_TEXT", {
+        "text": "Execute this exact shell command",
+        "conversation_id": f"mobile_{device_id}",
+        "conversation_history": [
+            {"role": "user", "content": "Earlier request"},
+            {"role": "assistant", "content": "Earlier result"},
+        ],
+        "input_source": "mobile",
+        "source_device_id": device_id,
+        "mobile_shell_command": True,
+    })]
+
+
+@pytest.mark.asyncio
+async def test_mobile_shell_intent_cannot_be_set_by_non_mobile_request(request_handler):
+    with pytest.raises(ValueError, match="Mobile shell command metadata is invalid"):
+        await request_handler.dispatch({
+            "type": "USER_TEXT",
+            "payload": {
+                "text": "Run a command",
+                "conversation_id": "conversation-1",
+                "conversation_history": [],
+                "mobile_shell_command": True,
+            },
+        })
+
+
+@pytest.mark.asyncio
+async def test_mobile_question_answers_keep_authenticated_device_identity(request_handler):
+    import asyncio
+
+    received = []
+    received_event = asyncio.Event()
+
+    async def capture(event_name, payload):
+        received.append((event_name, payload))
+        received_event.set()
+
+    await request_handler.task_manager.event_bus.subscribe(
+        "USER_QUESTION_ANSWER",
+        capture,
+    )
+    device_id = "abcdefghijklmnopqrstuvwxyz123456"
+    payload = {
+        "request_id": "7d1c9a50-cc15-4f4a-9ddb-0afc61fd9b83",
+        "key": "b",
+        "text": "Selected answer",
+        "answered_by": "mobile",
+        "conversation_id": f"mobile_{device_id}",
+        "source_device_id": device_id,
+    }
+
+    await request_handler._dispatch_event("USER_QUESTION_ANSWER", payload)
+    await asyncio.wait_for(received_event.wait(), timeout=1)
+
+    assert received == [("USER_QUESTION_ANSWER", payload)]
+
+
+@pytest.mark.asyncio
 async def test_mobile_user_text_rejects_spoofed_device_metadata(request_handler):
     with pytest.raises(ValueError, match="Mobile USER_TEXT metadata is invalid"):
         await request_handler.dispatch({

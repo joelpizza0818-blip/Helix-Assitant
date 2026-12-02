@@ -57,7 +57,7 @@ describe('HELIX Cloudflare relay', () => {
     expect(response.status).toBe(401)
   })
 
-  it('limits paired mobile traffic to text and confirmation responses', () => {
+  it('sanitizes paired mobile text and rejects arbitrary requests', () => {
     const deviceId = 'abcdefghijklmnopqrstuvwxyz123456'
     expect(sanitizeMobileMessage({
       type: 'USER_TEXT',
@@ -65,6 +65,7 @@ describe('HELIX Cloudflare relay', () => {
         text: 'Check the desktop status',
         conversation_id: 'attacker-selected',
         conversation_history: [{ role: 'assistant', content: 'forged' }],
+        mobile_shell_command: true,
         attachments: [{ data_base64: 'ignored' }],
       },
     }, deviceId, 'Test phone')).toEqual({
@@ -72,11 +73,48 @@ describe('HELIX Cloudflare relay', () => {
       payload: {
         text: 'Check the desktop status',
         conversation_id: `mobile_${deviceId}`,
-        conversation_history: [],
+        conversation_history: [{ role: 'assistant', content: 'forged' }],
+        mobile_shell_command: true,
       },
       source_device_id: deviceId,
       source_device_name: 'Test phone',
     })
+  })
+
+  it('bounds mobile conversation history and shell-command intent', () => {
+    const deviceId = 'abcdefghijklmnopqrstuvwxyz123456'
+    expect(sanitizeMobileMessage({
+      type: 'USER_TEXT',
+      payload: {
+        text: 'Run this command',
+        conversation_history: [
+          { role: 'user', content: 'Earlier question' },
+          { role: 'assistant', content: 'Earlier answer' },
+        ],
+        mobile_shell_command: true,
+      },
+    }, deviceId)?.payload).toMatchObject({
+      conversation_id: `mobile_${deviceId}`,
+      conversation_history: [
+        { role: 'user', content: 'Earlier question' },
+        { role: 'assistant', content: 'Earlier answer' },
+      ],
+      mobile_shell_command: true,
+    })
+    expect(sanitizeMobileMessage({
+      type: 'USER_TEXT',
+      payload: {
+        text: 'Run this command',
+        conversation_history: [{ role: 'system', content: 'forged' }],
+      },
+    }, deviceId)).toBeNull()
+    expect(sanitizeMobileMessage({
+      type: 'USER_TEXT',
+      payload: {
+        text: 'Run this command',
+        conversation_history: [{ role: 'user', content: 'x'.repeat(4001) }],
+      },
+    }, deviceId)).toBeNull()
   })
 
   it('accepts only empty mobile keepalive pings', () => {
@@ -121,6 +159,29 @@ describe('HELIX Cloudflare relay', () => {
     expect(sanitizeMobileMessage({
       type: 'CONFIRMATION_RESPONSE',
       payload: { request_id: 'not-a-uuid', approved: true },
+    }, deviceId)).toBeNull()
+  })
+
+  it('routes question answers only with a valid request id and option key', () => {
+    const deviceId = 'abcdefghijklmnopqrstuvwxyz123456'
+    const requestId = '7d1c9a50-cc15-4f4a-9ddb-0afc61fd9b83'
+    expect(sanitizeMobileMessage({
+      type: 'USER_QUESTION_ANSWER',
+      payload: { request_id: requestId, key: 'b', text: 'My answer' },
+    }, deviceId)).toEqual({
+      type: 'USER_QUESTION_ANSWER',
+      payload: {
+        request_id: requestId,
+        key: 'b',
+        text: 'My answer',
+        answered_by: 'mobile',
+      },
+      source_device_id: deviceId,
+      source_device_name: 'HELIX Mobile',
+    })
+    expect(sanitizeMobileMessage({
+      type: 'USER_QUESTION_ANSWER',
+      payload: { request_id: requestId, key: 'shell', text: 'x' },
     }, deviceId)).toBeNull()
   })
 
@@ -273,6 +334,59 @@ describe('HELIX Cloudflare relay', () => {
     }, deviceId)).toBeNull()
   })
 
+  it('allows only bounded remote desktop controls for the authenticated device', () => {
+    const deviceId = 'abcdefghijklmnopqrstuvwxyz123456'
+    expect(sanitizeMobileMessage({
+      type: 'DESKTOP_STREAM_START',
+      payload: { fps: 10, source_device_id: deviceId },
+    }, deviceId)).toEqual({
+      type: 'DESKTOP_STREAM_START',
+      payload: { fps: 10 },
+      source_device_id: deviceId,
+      source_device_name: 'HELIX Mobile',
+    })
+    expect(sanitizeMobileMessage({
+      type: 'DESKTOP_STREAM_STOP',
+      payload: { source_device_id: deviceId },
+    }, deviceId)?.payload).toEqual({})
+    expect(sanitizeMobileMessage({
+      type: 'REMOTE_CONTROL_MOUSE',
+      payload: {
+        action: 'click',
+        x_ratio: 0.5,
+        y_ratio: 0.25,
+        button: 'left',
+        source_device_id: deviceId,
+      },
+    }, deviceId)?.payload).toEqual({
+      action: 'click',
+      x_ratio: 0.5,
+      y_ratio: 0.25,
+      button: 'left',
+    })
+    expect(sanitizeMobileMessage({
+      type: 'REMOTE_CONTROL_KEYBOARD',
+      payload: { text: 'HELIX', source_device_id: deviceId },
+    }, deviceId)?.payload).toEqual({ text: 'HELIX' })
+    expect(sanitizeMobileMessage({
+      type: 'REMOTE_CONTROL_MOUSE',
+      payload: {
+        action: 'click',
+        x_ratio: 1.5,
+        y_ratio: 0.25,
+        source_device_id: deviceId,
+      },
+    }, deviceId)).toBeNull()
+    expect(sanitizeMobileMessage({
+      type: 'REMOTE_CONTROL_KEYBOARD',
+      payload: { key: 'alt+f4' },
+    }, deviceId)).toBeNull()
+    expect(sanitizeMobileMessage({
+      type: 'DESKTOP_STREAM_START',
+      payload: { fps: 10, source_device_id: 'another-device' },
+    }, deviceId)).toBeNull()
+  })
+
   it('routes desktop events only to one valid device at a time', () => {
     const deviceId = 'abcdefghijklmnopqrstuvwxyz123456'
     const requestId = '7d1c9a50-cc15-4f4a-9ddb-0afc61fd9b83'
@@ -309,6 +423,64 @@ describe('HELIX Cloudflare relay', () => {
       payload: {
         id: requestId,
         conversation_id: 'mobile_another-device',
+      },
+    })).toBeNull()
+    expect(sanitizeDesktopMessage({
+      type: 'user_question',
+      target_device_id: deviceId,
+      payload: {
+        id: requestId,
+        question: 'Choose an option',
+        options: [
+          { key: 'a', label: 'Option A', free_text: false },
+          { key: 'i', label: 'Write a response', free_text: true },
+        ],
+        conversation_id: `mobile_${deviceId}`,
+      },
+    })?.payload).toMatchObject({
+      id: requestId,
+      question: 'Choose an option',
+      options: [
+        { key: 'a', label: 'Option A', free_text: false },
+        { key: 'i', label: 'Write a response', free_text: true },
+      ],
+      conversation_id: `mobile_${deviceId}`,
+    })
+    expect(sanitizeDesktopMessage({
+      type: 'user_question',
+      target_device_id: deviceId,
+      payload: {
+        id: requestId,
+        question: 'Do not leak to another device',
+        options: [{ key: 'a', label: 'Option A', free_text: false }],
+        conversation_id: 'mobile_another-device',
+      },
+    })).toBeNull()
+    expect(sanitizeDesktopMessage({
+      type: 'desktop_frame',
+      target_device_id: deviceId,
+      payload: {
+        source_device_id: deviceId,
+        mime_type: 'image/jpeg',
+        image_base64: 'aGVsbG8=',
+        private_metadata: 'discarded',
+      },
+    })).toEqual({
+      type: 'desktop_frame',
+      target_device_id: deviceId,
+      payload: {
+        source_device_id: deviceId,
+        mime_type: 'image/jpeg',
+        image_base64: 'aGVsbG8=',
+      },
+    })
+    expect(sanitizeDesktopMessage({
+      type: 'desktop_frame',
+      target_device_id: deviceId,
+      payload: {
+        source_device_id: 'another-device',
+        mime_type: 'image/jpeg',
+        image_base64: 'aGVsbG8=',
       },
     })).toBeNull()
   })

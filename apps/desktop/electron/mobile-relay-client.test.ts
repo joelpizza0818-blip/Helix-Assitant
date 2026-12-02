@@ -59,12 +59,28 @@ test('registers the Desktop, approves pairing, and routes messages to one device
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const port = (server.address() as AddressInfo).port
   let approvedDeviceName = ''
-  let receivedMobileMessage: { deviceId: string; text: string } | null = null
+  let receivedMobileMessage: {
+    deviceId: string
+    text: string
+    conversationHistory: Array<{ role: string; content: string }>
+    mobileShellCommand?: boolean
+  } | null = null
+  let receivedMobileDesktopControl: {
+    deviceId: string
+    type: string
+    payload: Record<string, unknown>
+  } | null = null
   let selectedMobileModel: { modelId: string; providerId: string } | null = null
   let receivedMobileConfirmation: {
     deviceId: string
     requestId: string
     approved: boolean
+  } | null = null
+  let receivedMobileQuestionAnswer: {
+    deviceId: string
+    requestId: string
+    key: string
+    text: string
   } | null = null
   let receivedMobileSubagentQuery: {
     action: string
@@ -81,8 +97,19 @@ test('registers the Desktop, approves pairing, and routes messages to one device
       approvedDeviceName = deviceName
       return true
     },
-    receiveMobileText: async (deviceId, _deviceName, text) => {
-      receivedMobileMessage = { deviceId, text }
+    receiveMobileText: async (deviceId, _deviceName, payload) => {
+      receivedMobileMessage = {
+        deviceId,
+        text: payload.text,
+        conversationHistory: payload.conversation_history,
+        ...(payload.mobile_shell_command
+          ? { mobileShellCommand: true }
+          : {}),
+      }
+      return true
+    },
+    receiveMobileDesktopControl: (deviceId, type, payload) => {
+      receivedMobileDesktopControl = { deviceId, type, payload }
       return true
     },
     getMobileSkillSuggestions: async () => [
@@ -98,6 +125,10 @@ test('registers the Desktop, approves pairing, and routes messages to one device
     },
     receiveMobileConfirmation: async (deviceId, requestId, approved) => {
       receivedMobileConfirmation = { deviceId, requestId, approved }
+      return true
+    },
+    receiveMobileQuestionAnswer: async (deviceId, requestId, key, text) => {
+      receivedMobileQuestionAnswer = { deviceId, requestId, key, text }
       return true
     },
     queryMobileSubagent: async (action, payload) => {
@@ -152,14 +183,34 @@ test('registers the Desktop, approves pairing, and routes messages to one device
       type: 'USER_TEXT',
       source_device_id: 'abcdefghijklmnopqrstuvwxyz123456',
       source_device_name: 'Test phone',
-      payload: { text: 'Read my desktop status' },
+      payload: {
+        text: 'Run this command',
+        conversation_history: [{ role: 'user', content: 'Earlier' }],
+        mobile_shell_command: true,
+      },
     }))
     for (let attempt = 0; attempt < 20 && !receivedMobileMessage; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 10))
     }
     assert.deepEqual(receivedMobileMessage, {
       deviceId: 'abcdefghijklmnopqrstuvwxyz123456',
-      text: 'Read my desktop status',
+      text: 'Run this command',
+      conversationHistory: [{ role: 'user', content: 'Earlier' }],
+      mobileShellCommand: true,
+    })
+    socket.send(JSON.stringify({
+      type: 'DESKTOP_STREAM_START',
+      source_device_id: 'abcdefghijklmnopqrstuvwxyz123456',
+      source_device_name: 'Test phone',
+      payload: { fps: 10 },
+    }))
+    for (let attempt = 0; attempt < 20 && !receivedMobileDesktopControl; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.deepEqual(receivedMobileDesktopControl, {
+      deviceId: 'abcdefghijklmnopqrstuvwxyz123456',
+      type: 'DESKTOP_STREAM_START',
+      payload: { fps: 10 },
     })
     let skillsResponse: Record<string, unknown> | null = null
     const skillsResponseListener = (raw: RawData) => {
@@ -257,6 +308,24 @@ test('registers the Desktop, approves pairing, and routes messages to one device
       deviceId: 'abcdefghijklmnopqrstuvwxyz123456',
       requestId,
       approved: true,
+    })
+    socket.send(JSON.stringify({
+      type: 'USER_QUESTION_ANSWER',
+      source_device_id: 'abcdefghijklmnopqrstuvwxyz123456',
+      payload: {
+        request_id: requestId,
+        key: 'b',
+        text: 'Option B',
+      },
+    }))
+    for (let attempt = 0; attempt < 20 && !receivedMobileQuestionAnswer; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.deepEqual(receivedMobileQuestionAnswer, {
+      deviceId: 'abcdefghijklmnopqrstuvwxyz123456',
+      requestId,
+      key: 'b',
+      text: 'Option B',
     })
 
     let subagentResponse: Record<string, unknown> | null = null
@@ -426,6 +495,26 @@ test('registers the Desktop, approves pairing, and routes messages to one device
         image_base64: 'aGVsbG8=',
       },
     })
+
+    const desktopFrameMessage = once(socket, 'message')
+    client.sendAgentEvent({
+      type: 'desktop_frame',
+      payload: {
+        source_device_id: 'abcdefghijklmnopqrstuvwxyz123456',
+        mime_type: 'image/jpeg',
+        image_base64: 'aGVsbG8=',
+      },
+    })
+    const [desktopFrameRaw] = await desktopFrameMessage
+    assert.deepEqual(JSON.parse(desktopFrameRaw.toString()), {
+      type: 'desktop_frame',
+      target_device_id: 'abcdefghijklmnopqrstuvwxyz123456',
+      payload: {
+        source_device_id: 'abcdefghijklmnopqrstuvwxyz123456',
+        mime_type: 'image/jpeg',
+        image_base64: 'aGVsbG8=',
+      },
+    })
   } finally {
     client.close()
     desktopSocket?.close()
@@ -444,10 +533,12 @@ test('supports asynchronous credential encryption and decryption', async () => {
   const client = new MobileRelayClient(configPath, {
     approvePairing: async () => true,
     receiveMobileText: async () => true,
+    receiveMobileDesktopControl: () => true,
     getMobileSkillSuggestions: async () => [],
     getMobileModels: async () => [],
     selectMobileModel: async () => {},
     receiveMobileConfirmation: async () => true,
+    receiveMobileQuestionAnswer: async () => true,
     queryMobileSubagent: async () => ({}),
     receiveMobileVoice: () => true,
   }, {
@@ -499,10 +590,12 @@ test('sendAgentEvent ignores malformed agent events without a type', () => {
   const client = new MobileRelayClient('/nonexistent/relay.json', {
     approvePairing: async () => true,
     receiveMobileText: async () => true,
+    receiveMobileDesktopControl: () => true,
     getMobileSkillSuggestions: async () => [],
     getMobileModels: async () => [],
     selectMobileModel: async () => {},
     receiveMobileConfirmation: async () => true,
+    receiveMobileQuestionAnswer: async () => true,
     queryMobileSubagent: async () => ({}),
     receiveMobileVoice: () => true,
   }, {

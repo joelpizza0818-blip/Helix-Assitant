@@ -4,6 +4,44 @@ const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{20,64}$/
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{20,64}$/
 const MAX_MESSAGE_BYTES = 1024 * 1024
 const MAX_MOBILE_TEXT_LENGTH = 50_000
+const MAX_MOBILE_HISTORY_MESSAGES = 40
+const MAX_MOBILE_HISTORY_CHARACTERS = 40_000
+type MobileDesktopControlType =
+  | 'DESKTOP_STREAM_START'
+  | 'DESKTOP_STREAM_STOP'
+  | 'REMOTE_CONTROL_MOUSE'
+  | 'REMOTE_CONTROL_KEYBOARD'
+
+const MOBILE_DESKTOP_CONTROL_TYPES = new Set<MobileDesktopControlType>([
+  'DESKTOP_STREAM_START',
+  'DESKTOP_STREAM_STOP',
+  'REMOTE_CONTROL_MOUSE',
+  'REMOTE_CONTROL_KEYBOARD',
+])
+const REMOTE_MOUSE_ACTIONS = new Set([
+  'move',
+  'click',
+  'double_click',
+  'right_click',
+  'drag',
+  'scroll',
+])
+const REMOTE_MOUSE_BUTTONS = new Set(['left', 'middle', 'right'])
+const REMOTE_KEYBOARD_KEYS = new Set([
+  'enter',
+  'tab',
+  'esc',
+  'backspace',
+  'space',
+  'up',
+  'down',
+  'left',
+  'right',
+  'home',
+  'end',
+  'delete',
+  'return',
+])
 const CONFIRMATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const PAIRING_TTL_SECONDS = 5 * 60
 const PENDING_TTL_SECONDS = 5 * 60
@@ -13,12 +51,15 @@ const DESKTOP_TO_MOBILE_TYPES = new Set([
   'task_update',
   'confirmation_request',
   'confirmation_resolved',
+  'user_question',
+  'user_question_resolved',
   'error',
   'skills_response',
   'models_response',
   'model_selection_response',
   'subagent_response',
   'browser_frame',
+  'desktop_frame',
   'VOICE_MESSAGE',
 ])
 
@@ -168,6 +209,11 @@ function validMessage(data: unknown): data is string | ArrayBuffer {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isMobileDesktopControlType(value: unknown): value is MobileDesktopControlType {
+  return typeof value === 'string'
+    && MOBILE_DESKTOP_CONTROL_TYPES.has(value as MobileDesktopControlType)
 }
 
 function messageText(data: string | ArrayBuffer): string {
@@ -392,11 +438,16 @@ export function sanitizeMobileMessage(
     | 'USER_TEXT'
     | 'PING'
     | 'CONFIRMATION_RESPONSE'
+    | 'USER_QUESTION_ANSWER'
     | 'SKILLS_REQUEST'
     | 'MODELS_REQUEST'
     | 'MODEL_SELECTION_REQUEST'
     | 'SUBAGENT_QUERY'
     | 'BROWSER_LIVE_CONTROL'
+    | 'DESKTOP_STREAM_START'
+    | 'DESKTOP_STREAM_STOP'
+    | 'REMOTE_CONTROL_MOUSE'
+    | 'REMOTE_CONTROL_KEYBOARD'
     | 'VOICE_MESSAGE'
   payload: Record<string, unknown>
   source_device_id: string
@@ -407,11 +458,13 @@ export function sanitizeMobileMessage(
     (message.type !== 'USER_TEXT'
       && message.type !== 'PING'
       && message.type !== 'CONFIRMATION_RESPONSE'
+      && message.type !== 'USER_QUESTION_ANSWER'
       && message.type !== 'SKILLS_REQUEST'
       && message.type !== 'MODELS_REQUEST'
       && message.type !== 'MODEL_SELECTION_REQUEST'
       && message.type !== 'SUBAGENT_QUERY'
       && message.type !== 'BROWSER_LIVE_CONTROL'
+      && !isMobileDesktopControlType(message.type)
       && message.type !== 'VOICE_MESSAGE')
     || message.request_id !== undefined
     || !DEVICE_ID_PATTERN.test(deviceId)
@@ -496,6 +549,92 @@ export function sanitizeMobileMessage(
       source_device_name: deviceName,
     }
   }
+  if (isMobileDesktopControlType(message.type)) {
+    const controlPayload = payload as Record<string, unknown>
+    const sourceDeviceId = controlPayload.source_device_id
+    if (sourceDeviceId !== undefined && sourceDeviceId !== deviceId) return null
+
+    if (message.type === 'DESKTOP_STREAM_START') {
+      const fps = controlPayload.fps
+      if (!Number.isInteger(fps) || (fps as number) < 1 || (fps as number) > 30) {
+        return null
+      }
+      return {
+        type: message.type,
+        payload: { fps },
+        source_device_id: deviceId,
+        source_device_name: deviceName,
+      }
+    }
+
+    if (message.type === 'DESKTOP_STREAM_STOP') {
+      return {
+        type: message.type,
+        payload: {},
+        source_device_id: deviceId,
+        source_device_name: deviceName,
+      }
+    }
+
+    if (message.type === 'REMOTE_CONTROL_MOUSE') {
+      const action = controlPayload.action
+      const xRatio = controlPayload.x_ratio
+      const yRatio = controlPayload.y_ratio
+      const button = controlPayload.button
+      const amount = controlPayload.amount
+      if (
+        typeof action !== 'string'
+        || !REMOTE_MOUSE_ACTIONS.has(action)
+        || typeof xRatio !== 'number'
+        || !Number.isFinite(xRatio)
+        || xRatio < 0
+        || xRatio > 1
+        || typeof yRatio !== 'number'
+        || !Number.isFinite(yRatio)
+        || yRatio < 0
+        || yRatio > 1
+        || (button !== undefined
+          && (typeof button !== 'string' || !REMOTE_MOUSE_BUTTONS.has(button)))
+        || (amount !== undefined
+          && (!Number.isInteger(amount) || (amount as number) < -10 || (amount as number) > 10))
+      ) {
+        return null
+      }
+      return {
+        type: message.type,
+        payload: {
+          action,
+          x_ratio: xRatio,
+          y_ratio: yRatio,
+          ...(typeof button === 'string' ? { button } : {}),
+          ...(typeof amount === 'number' ? { amount } : {}),
+        },
+        source_device_id: deviceId,
+        source_device_name: deviceName,
+      }
+    }
+
+    const text = controlPayload.text
+    const key = controlPayload.key
+    if (
+      (typeof text === 'string' && (text.length === 0 || text.length > 1000))
+      || (typeof key === 'string' && !REMOTE_KEYBOARD_KEYS.has(key.toLowerCase().trim()))
+      || (text !== undefined && typeof text !== 'string')
+      || (key !== undefined && typeof key !== 'string')
+      || ((text === undefined) === (key === undefined))
+    ) {
+      return null
+    }
+    return {
+      type: message.type,
+      payload: {
+        ...(typeof text === 'string' ? { text } : {}),
+        ...(typeof key === 'string' ? { key: key.toLowerCase().trim() } : {}),
+      },
+      source_device_id: deviceId,
+      source_device_name: deviceName,
+    }
+  }
   if (message.type === 'SUBAGENT_QUERY') {
     const value = payload as Record<string, unknown>
     const action = value.action
@@ -547,6 +686,32 @@ export function sanitizeMobileMessage(
       source_device_name: deviceName,
     }
   }
+  if (message.type === 'USER_QUESTION_ANSWER') {
+    const requestId = (payload as Record<string, unknown>).request_id
+    const key = (payload as Record<string, unknown>).key
+    const text = (payload as Record<string, unknown>).text
+    if (
+      typeof requestId !== 'string'
+      || !CONFIRMATION_ID_PATTERN.test(requestId)
+      || typeof key !== 'string'
+      || !/^[a-z]$/.test(key)
+      || typeof text !== 'string'
+      || text.length > 4000
+    ) {
+      return null
+    }
+    return {
+      type: 'USER_QUESTION_ANSWER',
+      payload: {
+        request_id: requestId,
+        key,
+        text,
+        answered_by: 'mobile',
+      },
+      source_device_id: deviceId,
+      source_device_name: deviceName,
+    }
+  }
   if (message.type !== 'USER_TEXT') return null
   const rawText = (payload as Record<string, unknown>).text
   if (
@@ -558,14 +723,39 @@ export function sanitizeMobileMessage(
   }
   const rawModel = (payload as Record<string, unknown>).model
   const safeModel = typeof rawModel === 'string' && rawModel.length < 120 ? rawModel : undefined
+  const rawHistory =
+    (payload as Record<string, unknown>).conversation_history ?? []
+  if (!Array.isArray(rawHistory) || rawHistory.length > MAX_MOBILE_HISTORY_MESSAGES) {
+    return null
+  }
+  let historyCharacters = 0
+  const safeHistory: Array<{ role: string; content: string }> = []
+  for (const entry of rawHistory) {
+    if (
+      !isRecord(entry)
+      || (entry.role !== 'user' && entry.role !== 'assistant')
+      || typeof entry.content !== 'string'
+      || entry.content.length > 4000
+    ) {
+      return null
+    }
+    historyCharacters += entry.content.length
+    if (historyCharacters > MAX_MOBILE_HISTORY_CHARACTERS) return null
+    safeHistory.push({ role: entry.role, content: entry.content })
+  }
+  const mobileShellCommand = (payload as Record<string, unknown>).mobile_shell_command
+  if (mobileShellCommand !== undefined && typeof mobileShellCommand !== 'boolean') {
+    return null
+  }
 
   return {
     type: 'USER_TEXT',
     payload: {
       text: rawText,
       conversation_id: `mobile_${deviceId}`,
-      conversation_history: [],
+      conversation_history: safeHistory,
       ...(safeModel ? { model: safeModel } : {}),
+      ...(mobileShellCommand === true ? { mobile_shell_command: true } : {}),
     },
     source_device_id: deviceId,
     source_device_name: deviceName,
@@ -595,6 +785,80 @@ export function sanitizeDesktopMessage(
     return null
   }
   const payload = message.payload as Record<string, unknown>
+  if (message.type === 'user_question') {
+    const questionId = payload.id
+    const question = payload.question
+    const options = payload.options
+    const conversationId = payload.conversation_id
+    if (
+      typeof questionId !== 'string'
+      || !CONFIRMATION_ID_PATTERN.test(questionId)
+      || typeof question !== 'string'
+      || question.trim().length === 0
+      || question.length > 2000
+      || conversationId !== `mobile_${message.target_device_id}`
+      || !Array.isArray(options)
+      || options.length < 1
+      || options.length > 10
+    ) {
+      return null
+    }
+    const safeOptions: Array<{ key: string; label: string; free_text: boolean }> = []
+    for (const option of options) {
+      if (
+        !isRecord(option)
+        || typeof option.key !== 'string'
+        || !/^[a-z]$/.test(option.key)
+        || typeof option.label !== 'string'
+        || option.label.trim().length === 0
+        || option.label.length > 300
+        || typeof option.free_text !== 'boolean'
+      ) {
+        return null
+      }
+      safeOptions.push({
+        key: option.key,
+        label: option.label,
+        free_text: option.free_text,
+      })
+    }
+    return {
+      type: message.type,
+      payload: {
+        id: questionId,
+        question,
+        options: safeOptions,
+        allow_free_text: payload.allow_free_text === true,
+        conversation_id: conversationId,
+      },
+      target_device_id: message.target_device_id,
+    }
+  }
+  if (message.type === 'user_question_resolved') {
+    const requestId = payload.request_id
+    const status = payload.status
+    const conversationId = payload.conversation_id
+    const answer = payload.answer
+    if (
+      typeof requestId !== 'string'
+      || !CONFIRMATION_ID_PATTERN.test(requestId)
+      || !['answered', 'expired'].includes(String(status))
+      || conversationId !== `mobile_${message.target_device_id}`
+      || (answer !== undefined && (typeof answer !== 'string' || answer.length > 4000))
+    ) {
+      return null
+    }
+    return {
+      type: message.type,
+      payload: {
+        request_id: requestId,
+        status,
+        ...(typeof answer === 'string' ? { answer } : {}),
+        conversation_id: conversationId,
+      },
+      target_device_id: message.target_device_id,
+    }
+  }
   if (message.type === 'model_selection_response') {
     const correlationId = payload.correlation_id
     const error = payload.error
@@ -728,6 +992,29 @@ export function sanitizeDesktopMessage(
       type: message.type,
       payload: {
         conversation_id: conversationId,
+        mime_type: mimeType,
+        image_base64: imageBase64,
+      },
+      target_device_id: message.target_device_id,
+    }
+  }
+  if (message.type === 'desktop_frame') {
+    const sourceDeviceId = payload.source_device_id
+    const mimeType = payload.mime_type
+    const imageBase64 = payload.image_base64
+    if (
+      sourceDeviceId !== message.target_device_id
+      || mimeType !== 'image/jpeg'
+      || typeof imageBase64 !== 'string'
+      || imageBase64.length > 800_000
+      || !/^[A-Za-z0-9+/]+={0,2}$/.test(imageBase64)
+    ) {
+      return null
+    }
+    return {
+      type: message.type,
+      payload: {
+        source_device_id: sourceDeviceId,
         mime_type: mimeType,
         image_base64: imageBase64,
       },

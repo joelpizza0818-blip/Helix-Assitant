@@ -31,6 +31,10 @@ Run it from the `main` branch with `publish_installer` unchecked to validate acc
 
 The public source release may contain no installer assets. A published source release alone is not evidence that a user can download the installer.
 
+## Relay Worker (Cloudflare)
+
+Run the manually dispatched **Deploy HELIX Relay Worker** workflow after merging relay changes to `main`. It runs the relay tests and Wrangler dry-run before deployment, then uses `CLOUDFLARE_API_TOKEN` (Actions secret) and `CLOUDFLARE_ACCOUNT_ID` (repository variable). Verify the workflow completed and check the deployed Worker's `/health` endpoint; that endpoint alone does not verify mobile pairing or message routing.
+
 ## Mobile (Android)
 
 1. Increment `movil/pubspec.yaml` version and Android build number. The release tag must be `mobile-vX.Y.Z`, matching the version before the `+build` suffix.
@@ -75,4 +79,4 @@ Release announcements, changelog/What's New updates, and download-catalog change
 
 ## Generated README release data
 
-The README download/status table and model-catalog summary are generated from the repository manifests, `config/model-catalog.json`, public GitHub release metadata, and the npm registry. `npm run docs:sync` refreshes them. A daily workflow opens or updates a pull request when those values change; review the data and links before merging. `npm run docs:check` validates the committed snapshot and generated sections without making network requests.
+The README download/status table and model-catalog summary are generated from the repository manifests, `config/model-catalog.json`, public GitHub release metadata, the private installer-release repository, and the npm registry. `npm run docs:sync` refreshes them and requires `INSTALLER_REPO_TOKEN` (or an authenticated `GITHUB_TOKEN`) with read access to that private repository. The Desktop version workflow passes its configured installer-repository token. A daily workflow opens or updates a pull request when those values change; review the data and links before merging. `npm run docs:check` validates the committed snapshot and generated sections without making network requests.

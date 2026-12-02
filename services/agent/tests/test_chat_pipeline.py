@@ -62,6 +62,72 @@ def test_user_text_is_routed_as_a_conversation():
     }
 
 
+def test_mobile_shell_command_prefers_the_existing_shell_tool():
+    orchestrator = SimpleNamespace(execute_task=AsyncMock())
+    agent = Agent.__new__(Agent)
+    agent.intent_matcher = None
+    agent.skill_registry = None
+    agent.task_manager = SimpleNamespace(create_task=AsyncMock())
+    agent.orchestrator = orchestrator
+    agent.state_manager = StateManager()
+
+    async def send_command():
+        await agent.handle_user_input("USER_TEXT", {
+            "text": "Execute the supplied command",
+            "input_source": "mobile",
+            "source_device_id": "abcdefghijklmnopqrstuvwxyz123456",
+            "conversation_id": "mobile_abcdefghijklmnopqrstuvwxyz123456",
+            "conversation_history": [],
+            "mobile_shell_command": True,
+        })
+        await asyncio.sleep(0)
+
+    asyncio.run(send_command())
+
+    context = orchestrator.execute_task.await_args.kwargs["context"]
+    assert context["input_source"] == "mobile"
+    assert context["mobile_shell_command"] is True
+    assert context["requested_skill_tools"] == ["shell_tool"]
+    assert context["source_device_id"] == "abcdefghijklmnopqrstuvwxyz123456"
+
+
+def test_mobile_text_is_routed_as_a_conversation():
+    task_manager = SimpleNamespace(update_status=AsyncMock())
+    event_bus = SimpleNamespace(publish=AsyncMock())
+    orchestrator = Orchestrator(
+        planner=None,
+        task_manager=task_manager,
+        event_bus=event_bus,
+        react_loop=None,
+        agent_manager=None,
+        tool_registry=None,
+        role_config=None,
+    )
+    context = {
+        "input_source": "mobile",
+        "conversation_id": "mobile_abcdefghijklmnopqrstuvwxyz123456",
+        "source_device_id": "abcdefghijklmnopqrstuvwxyz123456",
+    }
+    orchestrator._execute_conversation_task = AsyncMock(
+        return_value={"status": "completed", "task_id": "task-mobile"}
+    )
+    orchestrator._execute_direct_task = AsyncMock(
+        return_value={"status": "direct", "task_id": "task-mobile"}
+    )
+
+    result = asyncio.run(
+        orchestrator._execute_task("task-mobile", "Hola", context)
+    )
+
+    assert result == {"status": "completed", "task_id": "task-mobile"}
+    orchestrator._execute_conversation_task.assert_awaited_once_with(
+        "task-mobile",
+        "Hola",
+        context,
+    )
+    orchestrator._execute_direct_task.assert_not_awaited()
+
+
 def test_desktop_text_stream_publishes_incremental_deltas():
     event_bus = SimpleNamespace(publish=AsyncMock())
     react_loop = SimpleNamespace(execute=AsyncMock(return_value=ChatResponse(
@@ -1245,6 +1311,61 @@ def test_tool_confirmation_is_required_and_resolved_by_request_id(monkeypatch):
     )
     assert loop._pending_confirmations == {}
     assert event_bus.events[-1][0] == "CONFIRMATION_RESOLVED"
+
+
+def test_mobile_shell_request_does_not_report_success_without_shell_tool_call():
+    event_bus = SimpleNamespace(publish=AsyncMock())
+    task_manager = SimpleNamespace(update_status=AsyncMock())
+    react_loop = SimpleNamespace(
+        complex_workflows_enabled=True,
+        execute=AsyncMock(return_value=ChatResponse(
+            content="I can run that command.",
+            model="claude-sonnet-5-5",
+            provider="anthropic",
+            usage=None,
+            finish_reason="stop",
+        )),
+    )
+    orchestrator = Orchestrator(
+        planner=SimpleNamespace(create_plan=AsyncMock()),
+        task_manager=task_manager,
+        event_bus=event_bus,
+        react_loop=react_loop,
+        agent_manager=None,
+        tool_registry=None,
+        role_config=None,
+    )
+
+    asyncio.run(orchestrator.execute_task(
+        "task-mobile-shell",
+        "Execute the supplied command",
+        {
+            "input_source": "mobile",
+            "mobile_shell_command": True,
+            "conversation_id": "mobile_abcdefghijklmnopqrstuvwxyz123456",
+            "source_device_id": "abcdefghijklmnopqrstuvwxyz123456",
+            "conversation_history": [],
+        },
+    ))
+
+    assert react_loop.execute.await_args.kwargs["allowed_tool_names"] == [
+        "shell_tool"
+    ]
+    orchestrator.planner.create_plan.assert_not_awaited()
+    assert task_manager.update_status.await_args_list[-1].args == (
+        "task-mobile-shell",
+        TaskStatus.FAILED,
+    )
+    message = next(
+        call.args[1]
+        for call in event_bus.publish.await_args_list
+        if call.args[0] == "AGENT_MESSAGE"
+    )
+    assert "no llegó a invocar shell_tool" in message["content"]
+    assert not any(
+        call.args[0] == "ORCHESTRATION_COMPLETED"
+        for call in event_bus.publish.await_args_list
+    )
 
 
 def test_text_chat_uses_conversation_loop_and_returns_renderable_message():

@@ -305,9 +305,12 @@ class Agent:
             return
         if input_source == "mobile":
             context["source_device_id"] = payload.get("source_device_id")
+            if payload.get("mobile_shell_command") is True:
+                context["mobile_shell_command"] = True
+                context["requested_skill_tools"] = ["shell_tool"]
 
         workflow_store = getattr(self.orchestrator, "workflow_store", None)
-        if workflow_store is not None:
+        if workflow_store is not None and payload.get("mobile_shell_command") is not True:
             requested_workflows = re.findall(
                 r"(?<![\w%])%([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?![\w.-])",
                 text,

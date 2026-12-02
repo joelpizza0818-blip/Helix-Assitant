@@ -11,6 +11,19 @@ const PAIRING_TTL_MS = 5 * 60 * 1000
 const SOCKET_CONNECT_TIMEOUT_MS = 12_000
 const RECONNECT_DELAY_MS = 3_000
 const VOICE_SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/
+type MobileDesktopControlType =
+  | 'DESKTOP_STREAM_START'
+  | 'DESKTOP_STREAM_STOP'
+  | 'REMOTE_CONTROL_MOUSE'
+  | 'REMOTE_CONTROL_KEYBOARD'
+
+const MOBILE_DESKTOP_CONTROL_TYPES: ReadonlySet<string> = new Set([
+  'DESKTOP_STREAM_START',
+  'DESKTOP_STREAM_STOP',
+  'REMOTE_CONTROL_MOUSE',
+  'REMOTE_CONTROL_KEYBOARD',
+])
+
 const MOBILE_VOICE_TYPES = new Set([
   'VOICE_SESSION_START',
   'VOICE_SESSION_STOP',
@@ -74,7 +87,20 @@ export interface PairedMobileDevice {
 
 interface RelayClientHandlers {
   approvePairing: (deviceName: string) => Promise<boolean>
-  receiveMobileText: (deviceId: string, deviceName: string, text: string) => Promise<boolean>
+  receiveMobileText: (
+    deviceId: string,
+    deviceName: string,
+    payload: {
+      text: string
+      conversation_history: Array<{ role: 'user' | 'assistant'; content: string }>
+      mobile_shell_command?: boolean
+    },
+  ) => Promise<boolean>
+  receiveMobileDesktopControl: (
+    deviceId: string,
+    type: MobileDesktopControlType,
+    payload: Record<string, unknown>,
+  ) => boolean
   getMobileSkillSuggestions: () => Promise<Array<{ name: string; description: string }>>
   getMobileModels: () => Promise<Array<{
     id: string
@@ -87,6 +113,12 @@ interface RelayClientHandlers {
     deviceId: string,
     requestId: string,
     approved: boolean,
+  ) => Promise<boolean>
+  receiveMobileQuestionAnswer: (
+    deviceId: string,
+    requestId: string,
+    key: string,
+    text: string,
   ) => Promise<boolean>
   queryMobileSubagent: (
     action: 'list_profiles' | 'get_status' | 'chat',
@@ -142,12 +174,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+function isMobileDesktopControlType(value: unknown): value is MobileDesktopControlType {
+  return typeof value === 'string' && MOBILE_DESKTOP_CONTROL_TYPES.has(value)
+}
+
 export class MobileRelayClient {
   private credentials: RelayCredentials | null = null
   private socket: WebSocket | null = null
   private reconnectTimer: NodeJS.Timeout | null = null
   private closing = false
   private readonly pausedBrowserDevices = new Set<string>()
+  private readonly unavailableDesktopControlDevices = new Set<string>()
   private readonly voiceSessions = new Map<string, MobileVoiceSession>()
   private readonly voiceSessionByDevice = new Map<string, string>()
 
@@ -270,9 +307,18 @@ export class MobileRelayClient {
       'task_update',
       'confirmation_request',
       'confirmation_resolved',
+      'user_question',
+      'user_question_resolved',
       'error',
       'browser_frame',
+      'desktop_frame',
     ].includes(message.type)) return
+    if (message.type === 'desktop_frame') {
+      const deviceId = message.payload.source_device_id
+      if (typeof deviceId !== 'string' || !DEVICE_ID_PATTERN.test(deviceId)) return
+      this.sendDeviceEvent(deviceId, 'desktop_frame', message.payload)
+      return
+    }
     const conversationId = message.payload.conversation_id
     if (typeof conversationId !== 'string') return
     const match = conversationId.match(/^mobile_([A-Za-z0-9_-]{20,64})$/)
@@ -501,13 +547,43 @@ export class MobileRelayClient {
         || typeof message.source_device_name !== 'string'
         || !isRecord(message.payload)
         || typeof message.payload.text !== 'string'
+        || !Array.isArray(message.payload.conversation_history)
       ) {
         throw new Error('Relay mobile message is invalid.')
+      }
+      const history = message.payload.conversation_history
+      const historyCharacters = history.reduce((total, entry) => (
+        isRecord(entry) && typeof entry.content === 'string'
+          ? total + entry.content.length
+          : total
+      ), 0)
+      if (history.length > 40 || historyCharacters > 40_000 || history.some((entry) => (
+        !isRecord(entry)
+        || (entry.role !== 'user' && entry.role !== 'assistant')
+        || typeof entry.content !== 'string'
+        || entry.content.length > 4000
+      ))) {
+        throw new Error('Relay mobile conversation history is invalid.')
+      }
+      if (
+        message.payload.mobile_shell_command !== undefined
+        && typeof message.payload.mobile_shell_command !== 'boolean'
+      ) {
+        throw new Error('Relay mobile shell command metadata is invalid.')
       }
       const accepted = await this.handlers.receiveMobileText(
         message.source_device_id as string,
         message.source_device_name,
-        message.payload.text,
+        {
+          text: message.payload.text,
+          conversation_history: history as Array<{
+            role: 'user' | 'assistant'
+            content: string
+          }>,
+          ...(message.payload.mobile_shell_command === true
+            ? { mobile_shell_command: true }
+            : {}),
+        },
       )
       if (!accepted) {
         this.sendDeviceEvent(
@@ -518,6 +594,61 @@ export class MobileRelayClient {
             message: 'The request was denied on the Desktop.',
           },
         )
+      }
+      return
+    }
+    if (message.type === 'USER_QUESTION_ANSWER') {
+      const deviceId = message.source_device_id
+      const payload = message.payload
+      if (
+        typeof deviceId !== 'string'
+        || !DEVICE_ID_PATTERN.test(deviceId)
+        || !isRecord(payload)
+        || typeof payload.request_id !== 'string'
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(payload.request_id)
+        || typeof payload.key !== 'string'
+        || !/^[a-z]$/.test(payload.key)
+        || typeof payload.text !== 'string'
+        || payload.text.length > 4000
+      ) {
+        throw new Error('Relay mobile question answer is invalid.')
+      }
+      const accepted = await this.handlers.receiveMobileQuestionAnswer(
+        deviceId,
+        payload.request_id,
+        payload.key,
+        payload.text,
+      )
+      if (!accepted) {
+        this.sendDeviceEvent(deviceId, 'error', {
+          conversation_id: `mobile_${deviceId}`,
+          message: 'Esta pregunta ya no está pendiente para este dispositivo.',
+        })
+      }
+      return
+    }
+    if (isMobileDesktopControlType(message.type)) {
+      const deviceId = message.source_device_id
+      if (
+        typeof deviceId !== 'string'
+        || !DEVICE_ID_PATTERN.test(deviceId)
+        || !isRecord(message.payload)
+      ) {
+        throw new Error('Relay mobile desktop-control message is invalid.')
+      }
+      const accepted = this.handlers.receiveMobileDesktopControl(
+        deviceId,
+        message.type,
+        message.payload,
+      )
+      if (!accepted && !this.unavailableDesktopControlDevices.has(deviceId)) {
+        this.unavailableDesktopControlDevices.add(deviceId)
+        this.sendDeviceEvent(deviceId, 'error', {
+          conversation_id: `mobile_${deviceId}`,
+          message: 'El agente de HELIX Desktop no está conectado; el control remoto no está disponible.',
+        })
+      } else if (accepted) {
+        this.unavailableDesktopControlDevices.delete(deviceId)
       }
       return
     }

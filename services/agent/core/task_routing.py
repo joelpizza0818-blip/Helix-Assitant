@@ -31,7 +31,7 @@ class TaskRoutingMixin:
                 return await self._execute_saved_workflow_task(
                     task_id, description, context, workflow
                 )
-            if context.get("input_source") in {"voice", "text"}:
+            if context.get("input_source") in {"voice", "text", "mobile"}:
                 return await self._execute_conversation_task(
                     task_id, description, context
                 )

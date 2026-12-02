@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import '../../core/errors/user_error_message.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -49,7 +50,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool _hasInputText = false;
   bool _isForeground = true;
   bool _notificationsEnabled = false;
-  bool _showingConfirmation = false;
   ActiveSkillMention? _activeSkillMention;
   String _selectedModel = 'meta-llama/llama-3.2-3b-instruct:free';
   String _selectedModelName = 'Llama 3.2 3B';
@@ -116,7 +116,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _isForeground = true;
       unawaited(_restoreSavedConnection());
-      unawaited(_presentPendingConfirmations());
     }
   }
 
@@ -266,6 +265,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       ));
     }
     try {
+      if (!link.historyLoaded) {
+        final history =
+            await _pairingStore.loadConversationHistory(link.sessionId);
+        link.messages.addAll(
+          history.map(
+              (entry) => _Message(entry['content']!, entry['role'] == 'user')),
+        );
+        link.historyLoaded = true;
+      }
       final session = await link.connection.connect(
         draft.config,
         draft.token,
@@ -580,7 +588,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       unawaited(_requestMobileConfirmation(event.payload, link));
       return;
     }
-    if (event.type == 'question_asked' || event.type == 'USER_QUESTION') {
+    if ({
+      'question_asked',
+      'user_question',
+      'USER_QUESTION',
+    }.contains(event.type)) {
       unawaited(_handleMobileQuestion(event.payload, link));
       return;
     }
@@ -640,11 +652,31 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       final requestId = event.payload['request_id'];
       if (requestId is String) {
         link.pendingConfirmations.remove(requestId);
+        _setPermissionMessageStatus(
+          link,
+          requestId,
+          event.payload['approved'] == true ? 'Permitido' : 'Resuelto',
+        );
         setState(() {});
         unawaited(_runNotificationTask(
           () => _notifications.cancelConfirmation(requestId),
           'confirmation cleanup',
         ));
+      }
+      return;
+    }
+    if (event.type == 'user_question_resolved' ||
+        event.type == 'USER_QUESTION_RESOLVED') {
+      final requestId = event.payload['request_id'];
+      if (requestId is String) {
+        final status = event.payload['status'];
+        for (final message in link.messages) {
+          if (message.kind == _MessageKind.question &&
+              message.requestId == requestId) {
+            message.status = status == 'answered' ? 'Respondida' : 'Caducada';
+          }
+        }
+        if (_selectedSessionId == link.sessionId) setState(() {});
       }
       return;
     }
@@ -682,11 +714,94 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       return;
     }
     target.messages.add(_Message(text, false));
+    unawaited(_persistConversationHistory(target));
     target.activeProgress = null;
     target.activeTaskId = null;
     if (_selectedSessionId == target.sessionId) {
       setState(() {});
       _scrollToBottom();
+    }
+  }
+
+  List<Map<String, String>> _conversationHistoryFor(_MobileLink link) {
+    final history = <Map<String, String>>[];
+    var totalCharacters = 0;
+    for (final message in link.messages.reversed) {
+      if (message.kind != _MessageKind.text) continue;
+      final content = message.text.length > 4000
+          ? message.text.substring(0, 4000)
+          : message.text;
+      if (totalCharacters + content.length > 40000 || history.length == 40) {
+        break;
+      }
+      totalCharacters += content.length;
+      history.add({
+        'role': message.mine ? 'user' : 'assistant',
+        'content': content,
+      });
+    }
+    return history.reversed.toList(growable: false);
+  }
+
+  List<Map<String, String>> _historyWithCurrentMessage(
+    _MobileLink link,
+    String currentText,
+  ) {
+    final boundedCurrentText = currentText.length > 4000
+        ? currentText.substring(0, 4000)
+        : currentText;
+    final history = [
+      ..._conversationHistoryFor(link),
+      {'role': 'user', 'content': boundedCurrentText},
+    ];
+    var totalCharacters = history.fold<int>(
+      0,
+      (total, message) => total + message['content']!.length,
+    );
+    while (history.length > 40 || totalCharacters > 40000) {
+      totalCharacters -= history.removeAt(0)['content']!.length;
+    }
+    return history;
+  }
+
+  Future<void> _persistConversationHistory(_MobileLink link) async {
+    try {
+      await _pairingStore.saveConversationHistory(
+        link.sessionId,
+        _conversationHistoryFor(link),
+      );
+    } on Object catch (error, stackTrace) {
+      FlutterError.reportError(FlutterErrorDetails(
+        exception: error,
+        stack: stackTrace,
+        library: 'HELIX mobile conversation history',
+      ));
+      if (mounted && _selectedSessionId == link.sessionId && _isForeground) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content:
+              Text('No se pudo guardar el historial local de la conversación.'),
+        ));
+      }
+    }
+  }
+
+  Future<void> _clearConversationHistory(_MobileLink? link) async {
+    if (link == null) return;
+    try {
+      await _pairingStore.removeConversationHistory(link.sessionId);
+      link.messages.clear();
+      if (_selectedSessionId == link.sessionId && mounted) setState(() {});
+    } on Object catch (error, stackTrace) {
+      FlutterError.reportError(FlutterErrorDetails(
+        exception: error,
+        stack: stackTrace,
+        library: 'HELIX mobile conversation history',
+      ));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('No se pudo borrar el historial local.'),
+        ));
+      }
     }
   }
 
@@ -754,60 +869,46 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     Map<String, dynamic> payload,
     _MobileLink link,
   ) async {
-    final session = link.connection.session;
-    final questionId = payload['question_id']?.toString() ?? '';
+    final questionId =
+        (payload['id'] ?? payload['request_id'] ?? payload['question_id'])
+                ?.toString() ??
+            '';
     final question = payload['question']?.toString() ?? 'Selecciona una opción';
     final rawOptions = payload['options'];
-    final options = rawOptions is List
-        ? rawOptions.whereType<String>().toList(growable: false)
-        : const <String>[];
-    if (session == null || questionId.isEmpty || !mounted) return;
-    final customController = TextEditingController();
-    final chosen = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF15161B),
-        title: Text(question, style: const TextStyle(fontSize: 16)),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final opt in options)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.of(ctx).pop(opt),
-                    child: Text(opt),
-                  ),
-                ),
-              const SizedBox(height: 6),
-              TextField(
-                controller: customController,
-                decoration: const InputDecoration(
-                  hintText: 'Otra respuesta...',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.of(ctx).pop(customController.text.trim()),
-            child: const Text('Enviar'),
-          ),
-        ],
-      ),
-    );
-    customController.dispose();
-    if (chosen != null && chosen.isNotEmpty) {
-      await session.answerQuestion(questionId, chosen);
+    if (questionId.isEmpty || !mounted || rawOptions is! List) return;
+    if (link.messages.any((message) =>
+        message.kind == _MessageKind.question &&
+        message.requestId == questionId)) {
+      return;
+    }
+    final options = <_QuestionOption>[];
+    for (final value in rawOptions) {
+      if (value is Map<String, dynamic> &&
+          value['key'] is String &&
+          value['label'] is String &&
+          value['free_text'] is bool) {
+        options.add(_QuestionOption(
+          key: value['key'] as String,
+          label: value['label'] as String,
+          freeText: value['free_text'] as bool,
+        ));
+      } else if (value is String) {
+        options.add(_QuestionOption(
+          key: String.fromCharCode(97 + options.length),
+          label: value,
+          freeText: false,
+        ));
+      }
+    }
+    if (options.isEmpty) return;
+    link.messages.add(_Message.question(
+      requestId: questionId,
+      question: question,
+      options: options,
+    ));
+    if (_selectedSessionId == link.sessionId) {
+      setState(() {});
+      _scrollToBottom();
     }
   }
 
@@ -825,6 +926,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       return;
     }
     link.pendingConfirmations[requestId] = Map<String, dynamic>.from(payload);
+    link.messages.add(_Message.permission(
+      requestId: requestId,
+      action: _confirmationAction(payload),
+      details: payload['what_will_change'] is String
+          ? payload['what_will_change'] as String
+          : '',
+      reason: payload['why'] is String ? payload['why'] as String : '',
+    ));
     if (_selectedSessionId == link.sessionId) {
       setState(() => link.activeProgress = 'Esperando confirmación…');
     }
@@ -841,7 +950,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
       return;
     }
-    await _presentConfirmation(requestId, payload, link);
   }
 
   String _confirmationAction(Map<String, dynamic> payload) =>
@@ -861,82 +969,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         : combined;
   }
 
-  Future<void> _presentPendingConfirmations() async {
-    for (final link in _links.values) {
-      for (final entry in link.pendingConfirmations.entries.toList()) {
-        if (!mounted || !_isForeground) return;
-        await _presentConfirmation(entry.key, entry.value, link);
-      }
-    }
-  }
-
-  Future<void> _presentConfirmation(
-    String requestId,
-    Map<String, dynamic> payload,
-    _MobileLink link,
-  ) async {
-    if (!mounted ||
-        !_isForeground ||
-        _showingConfirmation ||
-        !link.pendingConfirmations.containsKey(requestId)) {
-      return;
-    }
-    _showingConfirmation = true;
-    final action = payload['action'] is String
-        ? payload['action'] as String
-        : 'Acción solicitada';
-    final details = payload['what_will_change'] is String
-        ? payload['what_will_change'] as String
-        : '';
-    final reason = payload['why'] is String ? payload['why'] as String : '';
-    try {
-      final approved = await showDialog<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialogContext) => AlertDialog(
-          backgroundColor: const Color(0xFF1D1D1F),
-          title: const Text('Permiso requerido'),
-          content: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(action,
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
-                if (details.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  SelectableText(details.length > 3000
-                      ? '${details.substring(0, 3000)}…'
-                      : details),
-                ],
-                if (reason.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(reason,
-                      style: const TextStyle(color: Color(0xFFB9BDC2))),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('Rechazar'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Permitir'),
-            ),
-          ],
-        ),
-      );
-      if (approved != null) {
-        await _resolveConfirmation(requestId, approved, link);
-      }
-    } finally {
-      _showingConfirmation = false;
-    }
-  }
-
   Future<void> _resolveConfirmation(
     String requestId,
     bool approved, [
@@ -946,6 +978,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (link == null || !link.pendingConfirmations.containsKey(requestId)) {
       return;
     }
+    _setPermissionMessageStatus(link, requestId, 'Enviando…');
+    if (mounted && _selectedSessionId == link.sessionId) setState(() {});
     try {
       final session = link.connection.session;
       if (session == null) {
@@ -956,19 +990,69 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         approved: approved,
       );
       link.pendingConfirmations.remove(requestId);
+      _setPermissionMessageStatus(
+        link,
+        requestId,
+        approved ? 'Permitido' : 'Rechazado',
+      );
+      if (_selectedSessionId == link.sessionId) setState(() {});
       await _runNotificationTask(
         () => _notifications.cancelConfirmation(requestId),
         'confirmation cleanup',
       );
     } on Object catch (error, stackTrace) {
+      for (final message in link.messages) {
+        if (message.kind == _MessageKind.permission &&
+            message.requestId == requestId) {
+          message.status = null;
+        }
+      }
       FlutterError.reportError(FlutterErrorDetails(
         exception: error,
         stack: stackTrace,
         library: 'HELIX mobile confirmation',
       ));
       if (mounted) {
+        if (_selectedSessionId == link.sessionId) setState(() {});
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('No se pudo enviar la respuesta de permiso.'),
+        ));
+      }
+    }
+  }
+
+  Future<void> _answerMobileQuestion(
+    _MobileLink link,
+    _Message message,
+    String key,
+    String answer,
+  ) async {
+    final session = link.connection.session;
+    final requestId = message.requestId;
+    if (session == null ||
+        requestId == null ||
+        message.status != null ||
+        answer.trim().isEmpty) {
+      return;
+    }
+    setState(() => message.status = 'Enviando…');
+    try {
+      await session.answerQuestion(
+        requestId: requestId,
+        key: key,
+        text: answer.trim(),
+      );
+    } on Object catch (error, stackTrace) {
+      message.status = null;
+      FlutterError.reportError(FlutterErrorDetails(
+        exception: error,
+        stack: stackTrace,
+        library: 'HELIX mobile question card',
+      ));
+      if (mounted) {
+        setState(() {});
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('No se pudo enviar la respuesta a HELIX.'),
         ));
       }
     }
@@ -991,9 +1075,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       } else if (response.actionId == 'deny') {
         unawaited(_resolveConfirmation(requestId, false, link));
       } else {
-        final pending = link?.pendingConfirmations[requestId];
-        if (pending != null && link != null) {
-          unawaited(_presentConfirmation(requestId, pending, link));
+        if (link != null) {
+          setState(() {
+            _selectedSessionId = link.sessionId;
+            _tab = 0;
+          });
+          _scrollToBottom();
         }
       }
     } on FormatException catch (error, stackTrace) {
@@ -1010,6 +1097,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (link.pendingConfirmations.containsKey(requestId)) return link;
     }
     return null;
+  }
+
+  void _setPermissionMessageStatus(
+    _MobileLink link,
+    String requestId,
+    String status,
+  ) {
+    for (final message in link.messages) {
+      if (message.kind == _MessageKind.permission &&
+          message.requestId == requestId) {
+        message.status = status;
+      }
+    }
   }
 
   String _failureCategory(Map<String, dynamic> payload) {
@@ -1150,12 +1250,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     });
   }
 
-  void _send() {
+  Future<void> _send() async {
     final text = _controller.text.trim();
     if ((text.isEmpty && _attachedFiles.isEmpty) || !_connected) return;
+    final link = _activeLink;
+    final session = link?.connection.session;
+    if (link == null || session == null) return;
     final displayText = text.isNotEmpty
         ? text
         : '📎 ${_attachedFiles.map((a) => a['name']).join(', ')}';
+    final history = _historyWithCurrentMessage(link, displayText);
     final attachmentsToSend = _attachedFiles.isNotEmpty
         ? List<Map<String, dynamic>>.from(_attachedFiles)
         : null;
@@ -1167,13 +1271,122 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _activeProgress = 'Pensando…';
       if (_activeLink != null) _activeLink!.activeTaskId = null;
     });
+    unawaited(_persistConversationHistory(link));
     _scrollToBottom();
-    _activeLink?.connection.session?.sendUserText(
-      text: text,
-      conversationId: 'mobile-session',
-      attachments: attachmentsToSend,
-      model: _selectedModel,
+    try {
+      await session.sendUserText(
+        text: text,
+        conversationId: link.sessionId,
+        conversationHistory: history,
+        attachments: attachmentsToSend,
+        model: _selectedModel,
+      );
+    } on Object catch (error, stackTrace) {
+      FlutterError.reportError(FlutterErrorDetails(
+        exception: error,
+        stack: stackTrace,
+        library: 'HELIX mobile message delivery',
+      ));
+      _appendIncomingMessage(
+        'No se pudo enviar el mensaje. Comprueba la conexión e inténtalo de nuevo.',
+        link,
+      );
+    }
+  }
+
+  Future<void> _showShellCommandDialog() async {
+    if (!_connected) return;
+    final commandController = TextEditingController();
+    final command = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF1D1D1F),
+        title: const Text('Ejecutar comando remoto'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Se ejecutará en el Desktop vinculado. HELIX aplicará los permisos y confirmaciones configurados.',
+              style: TextStyle(color: Color(0xFFB9BDC2), height: 1.4),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: commandController,
+              autofocus: true,
+              minLines: 3,
+              maxLines: 8,
+              maxLength: 3000,
+              decoration: const InputDecoration(
+                hintText: 'Escribe el comando para el shell del Desktop',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton.icon(
+            onPressed: () {
+              final value = commandController.text.trim();
+              if (value.isNotEmpty) Navigator.pop(dialogContext, value);
+            },
+            icon: const Icon(Icons.play_arrow_rounded),
+            label: const Text('Ejecutar'),
+          ),
+        ],
+      ),
     );
+    commandController.dispose();
+    if (command != null && command.trim().isNotEmpty) {
+      await _sendShellCommand(command.trim());
+    }
+  }
+
+  Future<void> _sendShellCommand(String command) async {
+    final link = _activeLink;
+    final session = link?.connection.session;
+    if (link == null || session == null || !_connected) return;
+    final requestText = [
+      'Execute this exact shell command once using the shell_tool on the paired HELIX Desktop.',
+      'Do not merely repeat or explain the command. Do not alter it or run additional commands.',
+      'Return the command output, standard error, and exit status. Respect the configured tool permission and approval flow.',
+      '',
+      'Command:',
+      '```text',
+      command,
+      '```',
+    ].join('\n');
+    final history = _historyWithCurrentMessage(link, requestText);
+    setState(() {
+      link.messages.add(_Message('\$ $command', true));
+      link.activeProgress = 'Solicitando ejecución remota…';
+      link.activeTaskId = null;
+    });
+    unawaited(_persistConversationHistory(link));
+    _scrollToBottom();
+    try {
+      await session.sendUserText(
+        text: requestText,
+        conversationId: link.sessionId,
+        conversationHistory: history,
+        model: _selectedModel,
+        mobileShellCommand: true,
+      );
+    } on Object catch (error, stackTrace) {
+      FlutterError.reportError(FlutterErrorDetails(
+        exception: error,
+        stack: stackTrace,
+        library: 'HELIX mobile shell command',
+      ));
+      _appendIncomingMessage(
+        'No se pudo enviar el comando al Desktop. Comprueba la conexión e inténtalo de nuevo.',
+        link,
+      );
+    }
   }
 
   Future<void> _toggleBrowserLive() async {
@@ -1284,10 +1497,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                           label: 'Nueva conversación',
                           onTap: () {
                             Navigator.pop(context);
-                            setState(() {
-                              _messages.clear();
-                              _tab = 0;
-                            });
+                            final link = _activeLink;
+                            setState(() => _tab = 0);
+                            unawaited(_clearConversationHistory(link));
                           }),
                       _DrawerAction(
                           icon: _tab == 0
@@ -1473,12 +1685,27 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ),
       );
     }
+    final link = _activeLink;
     return ListView.builder(
         controller: _scrollController,
         padding: const EdgeInsets.fromLTRB(16, 18, 16, 12),
         itemCount: _messages.length + (_activeProgress == null ? 0 : 1),
         itemBuilder: (_, i) => i < _messages.length
-            ? _Bubble(message: _messages[i])
+            ? _Bubble(
+                message: _messages[i],
+                onQuestionAnswer: link == null
+                    ? null
+                    : (message, key, answer) => _answerMobileQuestion(
+                          link,
+                          message,
+                          key,
+                          answer,
+                        ),
+                onPermissionAnswer: link == null
+                    ? null
+                    : (requestId, approved) =>
+                        _resolveConfirmation(requestId, approved, link),
+              )
             : _ProgressLabel(label: _activeProgress!));
   }
 
@@ -1530,7 +1757,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   void _sendPreset(String text) {
     _controller.text = text;
-    _send();
+    unawaited(_send());
   }
 
   Widget _buildSuggestionChips() => Column(
@@ -2289,6 +2516,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       const BoxConstraints(minWidth: 36, minHeight: 36),
                   padding: EdgeInsets.zero,
                 ),
+                IconButton(
+                  tooltip: _connected ? 'Ejecutar comando remoto' : null,
+                  onPressed: _connected
+                      ? () => unawaited(_showShellCommandDialog())
+                      : null,
+                  icon: Icon(
+                    Icons.terminal_rounded,
+                    color: _connected
+                        ? const Color(0xFF98989E)
+                        : const Color(0xFF48484A),
+                    size: 20,
+                  ),
+                  splashRadius: 20,
+                  constraints:
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
+                  padding: EdgeInsets.zero,
+                ),
                 Expanded(
                   child: TextField(
                     controller: _controller,
@@ -2296,7 +2540,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     minLines: 1,
                     maxLines: 5,
                     textInputAction: TextInputAction.send,
-                    onSubmitted: (_) => _send(),
+                    onSubmitted: (_) => unawaited(_send()),
                     style: const TextStyle(fontSize: 15, color: Colors.white),
                     decoration: InputDecoration(
                       hintText: _connected
@@ -2340,7 +2584,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   ),
                 const SizedBox(width: 4),
                 GestureDetector(
-                  onTap: (_connected && _hasInputText) ? _send : null,
+                  onTap: (_connected && _hasInputText)
+                      ? () => unawaited(_send())
+                      : null,
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 150),
                     width: 34,
@@ -2473,6 +2719,7 @@ class _MobileLink {
   bool browserLivePaused = false;
   Uint8List? desktopFrame;
   bool desktopStreamActive = false;
+  bool historyLoaded = false;
 
   Future<void> dispose() async {
     await events?.cancel();
@@ -2815,10 +3062,62 @@ class _ConnectionSheetState extends State<_ConnectionSheet> {
       );
 }
 
+enum _MessageKind { text, question, permission }
+
+class _QuestionOption {
+  const _QuestionOption({
+    required this.key,
+    required this.label,
+    required this.freeText,
+  });
+
+  final String key;
+  final String label;
+  final bool freeText;
+}
+
 class _Message {
-  const _Message(this.text, this.mine);
+  _Message(this.text, this.mine)
+      : kind = _MessageKind.text,
+        options = const [],
+        requestId = null,
+        question = null,
+        action = null,
+        details = null,
+        reason = null;
+
+  _Message.question({
+    required this.requestId,
+    required this.question,
+    required this.options,
+  })  : text = '',
+        mine = false,
+        kind = _MessageKind.question,
+        action = null,
+        details = null,
+        reason = null;
+
+  _Message.permission({
+    required this.requestId,
+    required this.action,
+    required this.details,
+    required this.reason,
+  })  : text = '',
+        mine = false,
+        kind = _MessageKind.permission,
+        options = const [],
+        question = null;
+
   final String text;
   final bool mine;
+  final _MessageKind kind;
+  final String? requestId;
+  final String? question;
+  final List<_QuestionOption> options;
+  final String? action;
+  final String? details;
+  final String? reason;
+  String? status;
 }
 
 class _ProgressLabel extends StatelessWidget {
@@ -2857,11 +3156,32 @@ class _DrawerAction extends StatelessWidget {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble({required this.message});
+  const _Bubble({
+    required this.message,
+    this.onQuestionAnswer,
+    this.onPermissionAnswer,
+  });
+
   final _Message message;
+  final Future<void> Function(_Message message, String key, String answer)?
+      onQuestionAnswer;
+  final Future<void> Function(String requestId, bool approved)?
+      onPermissionAnswer;
 
   @override
   Widget build(BuildContext context) {
+    if (message.kind == _MessageKind.question) {
+      return _QuestionCard(
+        message: message,
+        onAnswer: onQuestionAnswer,
+      );
+    }
+    if (message.kind == _MessageKind.permission) {
+      return _PermissionCard(
+        message: message,
+        onAnswer: onPermissionAnswer,
+      );
+    }
     if (message.mine) {
       return Align(
         alignment: Alignment.centerRight,
@@ -2878,9 +3198,11 @@ class _Bubble extends StatelessWidget {
               bottomRight: Radius.circular(5),
             ),
           ),
-          child: Text(message.text,
-              style: const TextStyle(
-                  fontSize: 15, height: 1.4, color: Colors.white)),
+          child: MarkdownBody(
+            data: message.text,
+            selectable: true,
+            styleSheet: _mobileMarkdownStyle(context, mine: true),
+          ),
         ),
       );
     }
@@ -2915,16 +3237,219 @@ class _Bubble extends StatelessWidget {
                   bottomRight: Radius.circular(16),
                 ),
               ),
-              child: Text(
-                message.text,
-                style: const TextStyle(
-                  fontSize: 15,
-                  height: 1.5,
-                  color: Color(0xFFF4F5F6),
-                ),
+              child: MarkdownBody(
+                data: message.text,
+                selectable: true,
+                styleSheet: _mobileMarkdownStyle(context),
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+MarkdownStyleSheet _mobileMarkdownStyle(BuildContext context,
+        {bool mine = false}) =>
+    MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
+      p: TextStyle(
+        fontSize: 15,
+        height: 1.5,
+        color: mine ? Colors.white : const Color(0xFFF4F5F6),
+      ),
+      code: const TextStyle(
+        color: Color(0xFFFFB27F),
+        fontFamily: 'monospace',
+        fontSize: 13,
+      ),
+      codeblockDecoration: BoxDecoration(
+        color: const Color(0xFF111214),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFF393A3D)),
+      ),
+      a: const TextStyle(color: Color(0xFFFF9A5E)),
+    );
+
+class _QuestionCard extends StatefulWidget {
+  const _QuestionCard({required this.message, required this.onAnswer});
+
+  final _Message message;
+  final Future<void> Function(_Message message, String key, String answer)?
+      onAnswer;
+
+  @override
+  State<_QuestionCard> createState() => _QuestionCardState();
+}
+
+class _QuestionCardState extends State<_QuestionCard> {
+  bool _sending = false;
+
+  Future<void> _select(_QuestionOption option) async {
+    if (_sending || widget.message.status != null) return;
+    var answer = option.label;
+    if (option.freeText) {
+      final controller = TextEditingController();
+      answer = await showDialog<String>(
+            context: context,
+            builder: (dialogContext) => AlertDialog(
+              backgroundColor: const Color(0xFF1D1D1F),
+              title: const Text('Tu respuesta'),
+              content: TextField(
+                controller: controller,
+                autofocus: true,
+                maxLength: 4000,
+                decoration: const InputDecoration(
+                  hintText: 'Escribe una respuesta',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text('Cancelar'),
+                ),
+                FilledButton(
+                  onPressed: () =>
+                      Navigator.pop(dialogContext, controller.text.trim()),
+                  child: const Text('Enviar'),
+                ),
+              ],
+            ),
+          ) ??
+          '';
+      controller.dispose();
+      if (answer.trim().isEmpty) return;
+    }
+    final onAnswer = widget.onAnswer;
+    if (onAnswer == null) return;
+    setState(() => _sending = true);
+    await onAnswer(widget.message, option.key, answer);
+    if (mounted) setState(() => _sending = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final message = widget.message;
+    final answered = message.status != null;
+    return Container(
+      margin: const EdgeInsets.only(left: 36, right: 24, bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF202023),
+        border: Border.all(color: const Color(0xFF6D482F)),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(children: [
+            Icon(Icons.help_outline_rounded,
+                color: Color(0xFFEE8A55), size: 18),
+            SizedBox(width: 8),
+            Text('HELIX necesita tu respuesta',
+                style: TextStyle(
+                  color: Color(0xFFFFB27F),
+                  fontWeight: FontWeight.w700,
+                )),
+          ]),
+          const SizedBox(height: 10),
+          Text(message.question ?? '',
+              style: const TextStyle(color: Colors.white, height: 1.45)),
+          const SizedBox(height: 12),
+          for (final option in message.options)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 7),
+              child: OutlinedButton(
+                onPressed: answered || _sending ? null : () => _select(option),
+                child: Row(children: [
+                  Expanded(child: Text(option.label)),
+                  if (option.freeText)
+                    const Icon(Icons.edit_outlined, size: 16),
+                ]),
+              ),
+            ),
+          if (answered)
+            Text(message.status!,
+                style: const TextStyle(color: Color(0xFF9BCB9B))),
+          if (_sending) const LinearProgressIndicator(color: Color(0xFFEE6018)),
+        ],
+      ),
+    );
+  }
+}
+
+class _PermissionCard extends StatelessWidget {
+  const _PermissionCard({required this.message, required this.onAnswer});
+
+  final _Message message;
+  final Future<void> Function(String requestId, bool approved)? onAnswer;
+
+  @override
+  Widget build(BuildContext context) {
+    final requestId = message.requestId;
+    final pending = message.status == null;
+    return Container(
+      margin: const EdgeInsets.only(left: 36, right: 24, bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF24211E),
+        border: Border.all(color: const Color(0xFF9C5C2F)),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(children: [
+            Icon(Icons.shield_outlined, color: Color(0xFFFFA45F), size: 18),
+            SizedBox(width: 8),
+            Text('Permiso requerido',
+                style: TextStyle(
+                  color: Color(0xFFFFB27F),
+                  fontWeight: FontWeight.w700,
+                )),
+          ]),
+          const SizedBox(height: 10),
+          Text(message.action ?? 'Acción solicitada',
+              style: const TextStyle(
+                  color: Colors.white, fontWeight: FontWeight.w600)),
+          if ((message.details ?? '').isNotEmpty) ...[
+            const SizedBox(height: 8),
+            SelectableText(
+              message.details!.length > 3000
+                  ? '${message.details!.substring(0, 3000)}…'
+                  : message.details!,
+              style: const TextStyle(color: Color(0xFFE0E0E0), height: 1.4),
+            ),
+          ],
+          if ((message.reason ?? '').isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(message.reason!,
+                style: const TextStyle(color: Color(0xFFB9BDC2), height: 1.4)),
+          ],
+          if (pending)
+            Row(children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: requestId == null || onAnswer == null
+                      ? null
+                      : () => unawaited(onAnswer!(requestId, false)),
+                  child: const Text('Rechazar'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton(
+                  onPressed: requestId == null || onAnswer == null
+                      ? null
+                      : () => unawaited(onAnswer!(requestId, true)),
+                  child: const Text('Permitir'),
+                ),
+              ),
+            ])
+          else
+            Text(message.status!,
+                style: const TextStyle(color: Color(0xFF9BCB9B))),
         ],
       ),
     );

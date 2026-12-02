@@ -157,9 +157,11 @@ jobs:
             }
           }
           $hash = (Get-FileHash $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $signatureStatus = (Get-AuthenticodeSignature -FilePath $installerPath).Status.ToString()
           "$hash *HELIX-Setup.exe" | Set-Content "apps/landing/private-downloads/HELIX-Setup.exe.sha256" -Encoding ascii
           "$hash *HELIX-Setup-$expectedVersion.exe" | Set-Content "apps/landing/private-downloads/HELIX-Setup-$expectedVersion.exe.sha256" -Encoding ascii
           "INSTALLER_SHA256=$hash" >> $env:GITHUB_ENV
+          "INSTALLER_SIGNATURE_STATUS=$signatureStatus" >> $env:GITHUB_ENV
           "INSTALLER_SIZE=$((Get-Item $installerPath).Length)" >> $env:GITHUB_ENV
           "VERSION=$expectedVersion" >> $env:GITHUB_ENV
           Write-Host "Version: $expectedVersion"
@@ -174,11 +176,17 @@ jobs:
           $installerRepository = "joelpizza0818-blip/helix-installer-downloads"
           $tag = $env:SOURCE_TAG
           $releaseEndpoint = "repos/$installerRepository/releases/tags/$tag"
+          $signatureNote = switch ($env:INSTALLER_SIGNATURE_STATUS) {
+            "Valid" { "Authenticode signature: valid." }
+            "NotSigned" { "Warning: this installer is not digitally signed. Windows may show a SmartScreen warning. Verify its SHA-256 before running." }
+            default { "Warning: Authenticode validation status is '$($env:INSTALLER_SIGNATURE_STATUS)'. Verify its publisher and SHA-256 before running." }
+          }
           $notes = @"
           HELIX Windows installer $tag
 
           Built from joelpizza0818-blip/Helix-Assitant@$($env:SOURCE_COMMIT).
           SHA-256: $($env:INSTALLER_SHA256)
+          $signatureNote
           "@
           gh api $releaseEndpoint *> $null
           $releaseExists = $LASTEXITCODE -eq 0

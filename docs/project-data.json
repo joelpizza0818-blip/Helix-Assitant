@@ -1,8 +1,8 @@
 {
   "sourceVersions": {
     "normal": "0.9.1",
-    "mobile": "0.9.1+13",
-    "cli": "0.9.1"
+    "mobile": "0.11.0+19",
+    "cli": "0.9.2"
   },
   "modelCatalog": {
     "entries": 49,
@@ -20,21 +20,51 @@
   "publicReleases": {
     "normal": {
       "tag": "v0.9.1",
-      "published": false,
+      "published": true,
       "prerelease": false,
-      "url": "https://github.com/joelpizza0818-blip/Helix-Assitant/releases",
+      "url": "https://github.com/joelpizza0818-blip/Helix-Assitant/releases/tag/v0.9.1",
       "assetNames": []
     },
     "mobile": {
-      "tag": "mobile-v0.9.1",
+      "tag": "mobile-v0.11.0",
       "published": false,
       "prerelease": false,
       "url": "https://github.com/joelpizza0818-blip/Helix-Assitant/releases",
       "assetNames": []
     }
   },
+  "installerReleases": {
+    "linux": {
+      "tag": "desktop-linux-v0.9.0",
+      "version": "0.9.0",
+      "published": true,
+      "prerelease": false,
+      "url": "https://github.com/joelpizza0818-blip/helix-installer-downloads/releases/tag/desktop-linux-v0.9.0",
+      "assetNames": [
+        "BUILD-INFO.txt",
+        "HELIX-0.9.0-amd64.deb",
+        "HELIX-0.9.0-amd64.deb.sha256",
+        "HELIX-0.9.0-x86_64.AppImage",
+        "HELIX-0.9.0-x86_64.AppImage.sha256"
+      ]
+    },
+    "macos": {
+      "tag": "desktop-macos-v0.9.0",
+      "version": "0.9.0",
+      "published": true,
+      "prerelease": false,
+      "url": "https://github.com/joelpizza0818-blip/helix-installer-downloads/releases/tag/desktop-macos-v0.9.0",
+      "assetNames": [
+        "BUILD-INFO.txt",
+        "HELIX-0.9.0-arm64.dmg",
+        "HELIX-0.9.0-arm64.dmg.sha256",
+        "HELIX-0.9.0-arm64.zip",
+        "HELIX-0.9.0-arm64.zip.sha256"
+      ]
+    }
+  },
   "npm": {
-    "sourceVersion": "0.9.1",
+    "sourceVersion": "0.9.2",
     "latestVersion": "0.9.0",
     "url": "https://www.npmjs.com/package/helix-assistant-cli"
   }

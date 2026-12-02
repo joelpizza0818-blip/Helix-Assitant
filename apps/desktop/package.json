@@ -44,7 +44,7 @@
     "rehype-highlight": "^7.0.2",
     "remark-gfm": "^4.0.1",
     "tldts": "^7.4.19",
-    "ws": "^8.16.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

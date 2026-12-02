@@ -57,8 +57,10 @@ class HelixSession {
   Future<void> sendUserText({
     required String text,
     required String conversationId,
+    List<Map<String, String>> conversationHistory = const [],
     List<Map<String, dynamic>>? attachments,
     String? model,
+    bool mobileShellCommand = false,
   }) =>
       transport.send(
         HelixMessage(
@@ -68,10 +70,11 @@ class HelixSession {
             'conversation_id': sourceDeviceId == null
                 ? conversationId
                 : 'mobile_$sourceDeviceId',
-            'conversation_history': const <Map<String, String>>[],
+            'conversation_history': conversationHistory,
             if (attachments != null && attachments.isNotEmpty)
               'attachments': attachments,
             if (model != null && model.isNotEmpty) 'model': model,
+            if (mobileShellCommand) 'mobile_shell_command': true,
             if (sourceDeviceId != null) ...{
               'input_source': 'mobile',
               'source_device_id': sourceDeviceId,
@@ -297,10 +300,23 @@ class HelixSession {
   /// SSH forwards raw `VOICE_*` types to the agent. Relay mode wraps them in a
   /// `VOICE_MESSAGE` envelope so the Worker can validate and route the voice
   /// traffic without forwarding arbitrary WebSocket message types.
-  Future<void> answerQuestion(String questionId, String answer) =>
+  Future<void> answerQuestion({
+    required String requestId,
+    required String key,
+    required String text,
+  }) =>
       transport.send(HelixMessage(
-        type: 'ANSWER_USER_QUESTION',
-        payload: {'question_id': questionId, 'answer': answer},
+        type: 'USER_QUESTION_ANSWER',
+        payload: {
+          'request_id': requestId,
+          'key': key,
+          'text': text,
+          'answered_by': 'mobile',
+          if (sourceDeviceId != null) ...{
+            'conversation_id': 'mobile_$sourceDeviceId',
+            'source_device_id': sourceDeviceId,
+          },
+        },
       ));
 
   Future<void> sendVoiceMessage(

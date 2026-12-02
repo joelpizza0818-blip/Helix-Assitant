@@ -23,7 +23,7 @@
     "dotenv": "^16.4.5",
     "jpeg-js": "^0.4.4",
     "prompts": "^2.4.2",
-    "ws": "^8.16.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/jpeg-js": "^0.3.0",

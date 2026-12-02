@@ -743,7 +743,9 @@ class ConversationExecutionMixin:
                 self.react_loop,
                 "complex_workflows_enabled",
                 False,
-            ) and not desktop_control_tool_required:
+            ) and not desktop_control_tool_required and not context.get(
+                "mobile_shell_command"
+            ):
                 planner_context = {
                     "input_source": input_source,
                     "requested_skills": context.get("requested_skills", []),
@@ -825,6 +827,8 @@ class ConversationExecutionMixin:
                     "source_device_id": context.get("source_device_id"),
                     "continuation_task_id": context.get("continuation_task_id"),
                 }
+                if context.get("mobile_shell_command") is True:
+                    execute_options["allowed_tool_names"] = ["shell_tool"]
                 if goal_mode:
                     execute_options["max_iterations"] = 50
                     execute_options["goal_mode"] = True
@@ -870,6 +874,40 @@ class ConversationExecutionMixin:
                     "input_source": input_source,
                     "conversation_id": context.get("conversation_id"),
                     "error": type(error).__name__,
+                },
+            )
+            return
+
+        if context.get("mobile_shell_command") is True and not any(
+            getattr(message, "role", None) == "tool"
+            and getattr(message, "tool_name", None) == "shell_tool"
+            for message in messages
+        ):
+            logger.error(
+                "Mobile shell request %s completed without invoking shell_tool.",
+                task_id,
+            )
+            await self.task_manager.update_status(task_id, TaskStatus.FAILED)
+            await self.event_bus.publish(
+                "AGENT_MESSAGE",
+                {
+                    "task_id": task_id,
+                    "role": "assistant",
+                    "content": (
+                        "El comando no se ejecutó: HELIX no llegó a invocar "
+                        "shell_tool. Inténtalo de nuevo."
+                    ),
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "conversation_id": context.get("conversation_id"),
+                },
+            )
+            await self.event_bus.publish(
+                "ORCHESTRATION_FAILED",
+                {
+                    "task_id": task_id,
+                    "input_source": input_source,
+                    "conversation_id": context.get("conversation_id"),
+                    "error": "MOBILE_SHELL_TOOL_NOT_CALLED",
                 },
             )
             return

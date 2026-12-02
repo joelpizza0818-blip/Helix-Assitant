@@ -1424,12 +1424,21 @@ function setupIPC(): void {
         : await dialog.showMessageBox(options)
       return result.response === 1
     },
-    receiveMobileText: async (deviceId, _deviceName, text) => {
+    receiveMobileText: async (deviceId, _deviceName, payload) => {
       if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
-      if (!ipcBridge.sendMobileUserText(deviceId, text)) {
+      if (!ipcBridge.sendMobileUserText(
+        deviceId,
+        payload.text,
+        payload.conversation_history,
+        payload.mobile_shell_command === true,
+      )) {
         throw new Error('HELIX Desktop agent is not connected.')
       }
       return true
+    },
+    receiveMobileDesktopControl: (deviceId, type, payload) => {
+      if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
+      return ipcBridge.sendMobileDesktopControl(deviceId, type, payload)
     },
     getMobileSkillSuggestions: async () => {
       if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
@@ -1446,6 +1455,10 @@ function setupIPC(): void {
     receiveMobileConfirmation: async (deviceId, requestId, approved) => {
       if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
       return ipcBridge.sendMobileConfirmation(deviceId, requestId, approved)
+    },
+    receiveMobileQuestionAnswer: async (deviceId, requestId, key, text) => {
+      if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')
+      return ipcBridge.sendMobileQuestionAnswer(deviceId, requestId, key, text)
     },
     queryMobileSubagent: async (action, payload) => {
       if (!ipcBridge) throw new Error('HELIX Desktop agent bridge is unavailable.')

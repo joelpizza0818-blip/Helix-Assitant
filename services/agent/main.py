@@ -40,7 +40,10 @@ from core.desktop_bridge import (
     _serialize_task_for_desktop,
     safe_desktop_request_error,
 )
-from core.desktop_event_routing import select_desktop_event_recipients
+from core.desktop_event_routing import (
+    conversation_id_for_desktop_request,
+    select_desktop_event_recipients,
+)
 from security.websocket_auth import authenticate_websocket_handshake
 from services.agent.relay_client import run_relay_connector
 from core.state_manager import StateManager
@@ -426,11 +429,7 @@ async def ws_handler(
                 if isinstance(message, dict):
                     request_id = message.get("request_id")
                     payload = message.get("payload")
-                    conversation_id = (
-                        payload.get("conversation_id")
-                        if message.get("type") == "USER_TEXT" and isinstance(payload, dict)
-                        else None
-                    )
+                    conversation_id = conversation_id_for_desktop_request(message)
                     if (
                         isinstance(conversation_id, str)
                         and conversation_id

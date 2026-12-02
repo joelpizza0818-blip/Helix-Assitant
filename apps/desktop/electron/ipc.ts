@@ -40,6 +40,36 @@ const MOBILE_DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{20,64}$/
 const CONFIRMATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const MOBILE_CONFIRMATION_TTL_MS = 5 * 60 * 1000
 const VOICE_SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/
+type MobileDesktopControlType =
+  | 'DESKTOP_STREAM_START'
+  | 'DESKTOP_STREAM_STOP'
+  | 'REMOTE_CONTROL_MOUSE'
+  | 'REMOTE_CONTROL_KEYBOARD'
+
+const MOBILE_REMOTE_MOUSE_ACTIONS = new Set([
+  'move',
+  'click',
+  'double_click',
+  'right_click',
+  'drag',
+  'scroll',
+])
+const MOBILE_REMOTE_MOUSE_BUTTONS = new Set(['left', 'middle', 'right'])
+const MOBILE_REMOTE_KEYBOARD_KEYS = new Set([
+  'enter',
+  'tab',
+  'esc',
+  'backspace',
+  'space',
+  'up',
+  'down',
+  'left',
+  'right',
+  'home',
+  'end',
+  'delete',
+  'return',
+])
 const MOBILE_VOICE_TYPES = new Set([
   'VOICE_SESSION_START',
   'VOICE_SESSION_STOP',
@@ -896,19 +926,147 @@ export class IPCBridge {
     this.agentEventHandler = handler
   }
 
-  sendMobileUserText(deviceId: string, text: string): boolean {
+  sendMobileUserText(
+    deviceId: string,
+    text: string,
+    conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }>,
+    mobileShellCommand = false,
+  ): boolean {
     if (!MOBILE_DEVICE_ID_PATTERN.test(deviceId) || !text.trim() || text.length > 50_000) {
       throw new TypeError('Mobile message is invalid.')
+    }
+    if (
+      !Array.isArray(conversationHistory)
+      || conversationHistory.length > 40
+      || conversationHistory.some((message) => (
+        !message
+        || !['user', 'assistant'].includes(message.role)
+        || typeof message.content !== 'string'
+        || message.content.length > 4000
+      ))
+      || conversationHistory.reduce((total, message) => total + message.content.length, 0) > 40_000
+      || typeof mobileShellCommand !== 'boolean'
+    ) {
+      throw new TypeError('Mobile conversation context is invalid.')
     }
     return this._sendToPython({
       type: 'USER_TEXT',
       payload: {
         text,
         conversation_id: `mobile_${deviceId}`,
-        conversation_history: [],
+        conversation_history: conversationHistory,
         input_source: 'mobile',
         source_device_id: deviceId,
+        ...(mobileShellCommand ? { mobile_shell_command: true } : {}),
       },
+      timestamp: new Date().toISOString(),
+    })
+  }
+
+  sendMobileQuestionAnswer(
+    deviceId: string,
+    requestId: string,
+    key: string,
+    text: string,
+  ): boolean {
+    if (
+      !MOBILE_DEVICE_ID_PATTERN.test(deviceId)
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)
+      || !/^[a-z]$/.test(key)
+      || typeof text !== 'string'
+      || text.length > 4000
+    ) {
+      throw new TypeError('Mobile question answer is invalid.')
+    }
+    return this._sendToPython({
+      type: 'USER_QUESTION_ANSWER',
+      payload: {
+        request_id: requestId,
+        key,
+        text,
+        answered_by: 'mobile',
+        conversation_id: `mobile_${deviceId}`,
+        source_device_id: deviceId,
+      },
+      timestamp: new Date().toISOString(),
+    })
+  }
+
+  sendMobileDesktopControl(
+    deviceId: string,
+    type: MobileDesktopControlType,
+    payload: Record<string, unknown>,
+  ): boolean {
+    if (!MOBILE_DEVICE_ID_PATTERN.test(deviceId) || !isRecord(payload)) {
+      throw new TypeError('Mobile desktop-control message is invalid.')
+    }
+
+    let safePayload: Record<string, unknown>
+    if (type === 'DESKTOP_STREAM_START') {
+      const fps = payload.fps
+      if (typeof fps !== 'number' || !Number.isInteger(fps) || fps < 1 || fps > 30) {
+        throw new TypeError('Mobile desktop-stream frame rate is invalid.')
+      }
+      safePayload = { fps, source_device_id: deviceId }
+    } else if (type === 'DESKTOP_STREAM_STOP') {
+      safePayload = { source_device_id: deviceId }
+    } else if (type === 'REMOTE_CONTROL_MOUSE') {
+      const { action, x_ratio: xRatio, y_ratio: yRatio } = payload
+      const button = payload.button
+      const amount = payload.amount
+      if (
+        typeof action !== 'string'
+        || !MOBILE_REMOTE_MOUSE_ACTIONS.has(action)
+        || typeof xRatio !== 'number'
+        || !Number.isFinite(xRatio)
+        || xRatio < 0
+        || xRatio > 1
+        || typeof yRatio !== 'number'
+        || !Number.isFinite(yRatio)
+        || yRatio < 0
+        || yRatio > 1
+        || (button !== undefined
+          && (typeof button !== 'string' || !MOBILE_REMOTE_MOUSE_BUTTONS.has(button)))
+        || (amount !== undefined
+          && (typeof amount !== 'number'
+            || !Number.isInteger(amount)
+            || amount < -10
+            || amount > 10))
+      ) {
+        throw new TypeError('Mobile remote mouse input is invalid.')
+      }
+      safePayload = {
+        action,
+        x_ratio: xRatio,
+        y_ratio: yRatio,
+        source_device_id: deviceId,
+        ...(typeof button === 'string' ? { button } : {}),
+        ...(typeof amount === 'number' ? { amount } : {}),
+      }
+    } else if (type === 'REMOTE_CONTROL_KEYBOARD') {
+      const text = payload.text
+      const key = payload.key
+      if (
+        (typeof text === 'string' && (text.length === 0 || text.length > 1000))
+        || (typeof key === 'string' && !MOBILE_REMOTE_KEYBOARD_KEYS.has(key.toLowerCase().trim()))
+        || (text !== undefined && typeof text !== 'string')
+        || (key !== undefined && typeof key !== 'string')
+        || ((text === undefined) === (key === undefined))
+      ) {
+        throw new TypeError('Mobile remote keyboard input is invalid.')
+      }
+      safePayload = {
+        source_device_id: deviceId,
+        ...(typeof text === 'string' ? { text } : {}),
+        ...(typeof key === 'string' ? { key: key.toLowerCase().trim() } : {}),
+      }
+    } else {
+      throw new TypeError('Mobile desktop-control type is unsupported.')
+    }
+
+    return this._sendToPython({
+      type,
+      payload: safePayload,
       timestamp: new Date().toISOString(),
     })
   }

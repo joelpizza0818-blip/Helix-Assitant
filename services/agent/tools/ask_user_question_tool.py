@@ -196,11 +196,12 @@ class AskUserQuestionTool(BaseTool):
         source_device_id: str | None = None,
         **_kwargs,
     ) -> ToolResult:
-        del parent_credential, source_device_id
+        del parent_credential
         return await self._execute(
             params,
             parent_id=parent_id,
             conversation_id=conversation_id,
+            source_device_id=source_device_id,
         )
 
     async def _execute(
@@ -209,6 +210,7 @@ class AskUserQuestionTool(BaseTool):
         *,
         parent_id: Optional[str] = None,
         conversation_id: Optional[str] = None,
+        source_device_id: Optional[str] = None,
     ) -> ToolResult:
         if not self.validate_params(params):
             return ToolResult(
@@ -238,6 +240,7 @@ class AskUserQuestionTool(BaseTool):
             "parent_id": effective_parent_id,
             "profile_id": identity.get("profile_id"),
             "conversation_id": conversation_id,
+            "source_device_id": source_device_id,
         }
 
         request_id = str(uuid.uuid4())
@@ -247,6 +250,10 @@ class AskUserQuestionTool(BaseTool):
             if (
                 event_name == "USER_QUESTION_ANSWER"
                 and payload.get("request_id") == request_id
+                and (
+                    source_device_id is None
+                    or payload.get("source_device_id") == source_device_id
+                )
                 and not future.done()
             ):
                 future.set_result(dict(payload))
@@ -280,6 +287,16 @@ class AskUserQuestionTool(BaseTool):
                     "profile_id": identity.get("profile_id"),
                     "requires_parent_review": bool(origin_agent_id),
                     "created_at": datetime.now(timezone.utc).isoformat(),
+                    **(
+                        {"conversation_id": conversation_id}
+                        if isinstance(conversation_id, str)
+                        else {}
+                    ),
+                    **(
+                        {"source_device_id": source_device_id}
+                        if isinstance(source_device_id, str)
+                        else {}
+                    ),
                 },
             )
             answer = await asyncio.wait_for(future, timeout=_QUESTION_TIMEOUT_SECONDS)
@@ -290,6 +307,11 @@ class AskUserQuestionTool(BaseTool):
                     "request_id": request_id,
                     "status": "expired",
                     "answered_by": "timeout",
+                    **(
+                        {"conversation_id": conversation_id}
+                        if isinstance(conversation_id, str)
+                        else {}
+                    ),
                 },
             )
             return ToolResult(
@@ -324,6 +346,11 @@ class AskUserQuestionTool(BaseTool):
                 "selected_label": selected,
                 "answer": text,
                 "answered_by": answered_by,
+                **(
+                    {"conversation_id": conversation_id}
+                    if isinstance(conversation_id, str)
+                    else {}
+                ),
             },
         )
         return ToolResult(

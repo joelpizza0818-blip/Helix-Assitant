@@ -111,6 +111,7 @@ jobs:
       - name: Refresh generated version data before committing
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          INSTALLER_REPO_TOKEN: ${{ secrets.INSTALLER_REPO_TOKEN }}
         run: npm run docs:sync
 
       - name: Commit version and create tag
@@ -138,6 +139,7 @@ jobs:
       - name: Refresh generated data with the published release state
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          INSTALLER_REPO_TOKEN: ${{ secrets.INSTALLER_REPO_TOKEN }}
         run: |
           npm run docs:sync
           git add README.md docs/project-data.json

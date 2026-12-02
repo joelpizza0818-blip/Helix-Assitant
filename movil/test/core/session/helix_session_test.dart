@@ -152,6 +152,53 @@ void main() {
     await session.close();
   });
 
+  test('sends mobile conversation history and explicit shell-command intent',
+      () async {
+    final transport = _SkillsTransport();
+    final session = HelixSession(transport);
+    session.sourceDeviceId = 'abcdefghijklmnopqrstuvwxyz123456';
+
+    await session.sendUserText(
+      text: 'Execute command',
+      conversationId: 'mobile-session',
+      conversationHistory: const [
+        {'role': 'user', 'content': 'Earlier question'},
+        {'role': 'assistant', 'content': 'Earlier answer'},
+      ],
+      mobileShellCommand: true,
+    );
+
+    expect(transport.sent.single.type, 'USER_TEXT');
+    expect(transport.sent.single.payload['conversation_id'],
+        'mobile_abcdefghijklmnopqrstuvwxyz123456');
+    expect(transport.sent.single.payload['conversation_history'], [
+      {'role': 'user', 'content': 'Earlier question'},
+      {'role': 'assistant', 'content': 'Earlier answer'},
+    ]);
+    expect(transport.sent.single.payload['mobile_shell_command'], isTrue);
+    await session.close();
+  });
+
+  test('answers question cards with the event bus request contract', () async {
+    final transport = _SkillsTransport();
+    final session = HelixSession(transport);
+
+    await session.answerQuestion(
+      requestId: '7d1c9a50-cc15-4f4a-9ddb-0afc61fd9b83',
+      key: 'b',
+      text: 'Option B',
+    );
+
+    expect(transport.sent.single.type, 'USER_QUESTION_ANSWER');
+    expect(transport.sent.single.payload, {
+      'request_id': '7d1c9a50-cc15-4f4a-9ddb-0afc61fd9b83',
+      'key': 'b',
+      'text': 'Option B',
+      'answered_by': 'mobile',
+    });
+    await session.close();
+  });
+
   test('wraps voice messages in the relay envelope', () async {
     final transport = _SkillsTransport();
     final session = HelixSession(transport, relaySkillsRequests: true);

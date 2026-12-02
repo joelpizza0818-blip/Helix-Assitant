@@ -52,6 +52,43 @@ async def test_question_card_adds_free_text_option_and_returns_choice():
 
 
 @pytest.mark.asyncio
+async def test_mobile_question_is_scoped_and_rejects_an_answer_from_another_device():
+    bus = EventBus()
+    published = []
+    device_id = "abcdefghijklmnopqrstuvwxyz123456"
+
+    async def auto_answer(event_name, payload):
+        if event_name != "USER_QUESTION":
+            return
+        published.append(payload)
+        await bus.publish("USER_QUESTION_ANSWER", {
+            "request_id": payload["id"],
+            "key": "a",
+            "text": "Selected",
+            "source_device_id": "another-device",
+        })
+        await bus.publish("USER_QUESTION_ANSWER", {
+            "request_id": payload["id"],
+            "key": "a",
+            "text": "Selected",
+            "source_device_id": device_id,
+        })
+
+    await bus.subscribe("USER_QUESTION", auto_answer)
+    tool = AskUserQuestionTool(bus)
+    result = await tool.execute_with_context(
+        {"question": "Choose", "options": [{"label": "A"}]},
+        conversation_id=f"mobile_{device_id}",
+        source_device_id=device_id,
+    )
+
+    assert result.success
+    assert published[0]["conversation_id"] == f"mobile_{device_id}"
+    assert published[0]["source_device_id"] == device_id
+    assert result.output["answer"] == "Selected"
+
+
+@pytest.mark.asyncio
 async def test_question_card_supports_more_than_three_options():
     bus, published = await _answered_bus(answer_key="f", answer_text="otra")
     tool = AskUserQuestionTool(bus)

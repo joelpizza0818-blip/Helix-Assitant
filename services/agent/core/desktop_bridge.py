@@ -486,12 +486,19 @@ class DesktopRequestHandler(KeylessDesktopHandlers):
                     raise ValueError("Mobile USER_TEXT metadata is invalid")
                 if len(text) > 50_000:
                     raise ValueError("Mobile USER_TEXT exceeds the 50000-character limit")
+            mobile_shell_command = payload.get("mobile_shell_command", False)
+            if not isinstance(mobile_shell_command, bool) or (
+                mobile_shell_command and input_source != "mobile"
+            ):
+                raise ValueError("Mobile shell command metadata is invalid")
             event_payload = {"text": text}
             if input_source == "mobile":
                 event_payload.update({
                     "input_source": "mobile",
                     "source_device_id": source_device_id,
                 })
+            if mobile_shell_command:
+                event_payload["mobile_shell_command"] = True
             attachments = payload.get("attachments", [])
             if not isinstance(attachments, list) or len(attachments) > 10:
                 raise ValueError("USER_TEXT attachments must be a list with at most 10 items")
@@ -526,14 +533,21 @@ class DesktopRequestHandler(KeylessDesktopHandlers):
                     raise ValueError("USER_TEXT conversation_id must be a non-empty string")
                 if not isinstance(conversation_history, list):
                     raise ValueError("USER_TEXT conversation_history must be a list")
+                if len(conversation_history) > 40:
+                    raise ValueError("USER_TEXT conversation_history has too many messages")
                 history = []
+                history_characters = 0
                 for message in conversation_history:
                     if (
                         not isinstance(message, dict)
                         or message.get("role") not in {"user", "assistant"}
                         or not isinstance(message.get("content"), str)
+                        or len(message["content"]) > 4000
                     ):
                         raise ValueError("USER_TEXT conversation_history has an invalid message")
+                    history_characters += len(message["content"])
+                    if history_characters > 40_000:
+                        raise ValueError("USER_TEXT conversation_history is too large")
                     history.append({
                         "role": message["role"],
                         "content": message["content"],
@@ -675,6 +689,32 @@ class DesktopRequestHandler(KeylessDesktopHandlers):
             "CAPABILITY_RESOLVED",
             "USER_QUESTION_ANSWER",
         }:
+            if message_type == "USER_QUESTION_ANSWER":
+                request_id = payload.get("request_id")
+                key = payload.get("key")
+                text = payload.get("text")
+                source_device_id = payload.get("source_device_id")
+                if (
+                    not isinstance(request_id, str)
+                    or re.fullmatch(
+                        r"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+                        request_id,
+                        re.IGNORECASE,
+                    ) is None
+                    or not isinstance(key, str)
+                    or re.fullmatch(r"[a-z]", key) is None
+                    or not isinstance(text, str)
+                    or len(text) > 4000
+                    or (
+                        source_device_id is not None
+                        and (
+                            not isinstance(source_device_id, str)
+                            or re.fullmatch(r"[A-Za-z0-9_-]{20,64}", source_device_id) is None
+                            or payload.get("conversation_id") != f"mobile_{source_device_id}"
+                        )
+                    )
+                ):
+                    raise ValueError("USER_QUESTION_ANSWER is invalid")
             await self.task_manager.event_bus.publish(message_type, payload)
         elif message_type == "DESKTOP_STREAM_START":
             source_device_id = payload.get("source_device_id")
