@@ -182,7 +182,10 @@ class _MSLLHOOKSTRUCT(ctypes.Structure):
     ]
 
 
-HOOKPROC = ctypes.WINFUNCTYPE(
+# ctypes exposes WINFUNCTYPE only on Windows; other platforms import this
+# adapter for tests but never call its Win32 methods.
+_WINFUNCTYPE = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)
+HOOKPROC = _WINFUNCTYPE(
     LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
 )
 
