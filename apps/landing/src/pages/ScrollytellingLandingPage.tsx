@@ -1,12 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { HelixLogo } from '../components/HelixLogo/HelixLogo';
 import { PrivacyModal } from '../components/PrivacyModal/PrivacyModal';
+import { PhoneTour } from '../components/PhoneTour/PhoneTour';
 import { useAuth } from '../hooks/useAuth';
 import { useAdminAccess } from '../hooks/useAdminAccess';
 import './ScrollytellingLandingPage.css';
 
-const HERO_VIDEO = new URL('../Multimedia/video 1 - helix.mp4', import.meta.url).href;
+const HeroDevices3D = lazy(() => import('../components/HeroDevices3D/HeroDevices3D'));
+
+const HERO_DESKTOP_SHOT = new URL('../Multimedia/hero-desktop.webp', import.meta.url).href;
+const HERO_MOBILE_SHOT = new URL('../Multimedia/hero-mobile.webp', import.meta.url).href;
 const VOICE_VIDEO = new URL('../Multimedia/video 2 - helix.mp4', import.meta.url).href;
 const SKILLS_VIDEO = new URL('../Multimedia/video 3 -helix.mp4', import.meta.url).href;
 const CHAT_VIDEO = new URL('../Multimedia/video 4 - helix.mp4', import.meta.url).href;
@@ -14,15 +18,12 @@ const CLI_VIDEO_1 = new URL('../Multimedia/helix cli 1.mp4', import.meta.url).hr
 const CLI_VIDEO_2 = new URL('../Multimedia/helix cli 2.mp4', import.meta.url).href;
 const CLI_VIDEO_3 = new URL('../Multimedia/helix cli 3.mp4', import.meta.url).href;
 
-const HERO_POSTER = new URL('../Multimedia/poster-1.jpg', import.meta.url).href;
 const VOICE_POSTER = new URL('../Multimedia/poster-2.jpg', import.meta.url).href;
 const SKILLS_POSTER = new URL('../Multimedia/poster-3.jpg', import.meta.url).href;
 const CHAT_POSTER = new URL('../Multimedia/poster-4.jpg', import.meta.url).href;
 const CLI_POSTER_1 = new URL('../Multimedia/poster-cli-1.jpg', import.meta.url).href;
 const CLI_POSTER_2 = new URL('../Multimedia/poster-cli-2.jpg', import.meta.url).href;
 const CLI_POSTER_3 = new URL('../Multimedia/poster-cli-3.jpg', import.meta.url).href;
-const CARD_1_IMAGE = new URL('../Multimedia/card-1-chat.png', import.meta.url).href;
-const CARD_CLI_IMAGE = new URL('../Multimedia/helix-cli-card.png', import.meta.url).href;
 
 type DemoVideoProps = {
   src: string;
@@ -69,6 +70,47 @@ function DemoVideo({ src, poster, label, preload = 'none' }: DemoVideoProps) {
       playsInline
       preload={preload}
     />
+  );
+}
+
+/** Flat CSS stand-in for the 3D devices, used when WebGL or the models are unavailable. */
+function CssDeviceMockup() {
+  return (
+    <>
+      <figure className="hero-laptop">
+        <div className="hero-laptop__deck">
+          <span className="hero-laptop__keyboard" aria-hidden="true" />
+          <span className="hero-laptop__trackpad" aria-hidden="true" />
+          <span className="hero-laptop__front" aria-hidden="true" />
+          <span className="hero-laptop__side" aria-hidden="true" />
+          <div className="hero-laptop__lid">
+            <span className="hero-laptop__camera" aria-hidden="true" />
+            <div className="hero-laptop__screen">
+              <img
+                src={HERO_DESKTOP_SHOT}
+                alt="HELIX desktop app open on Windows, ready for a request"
+                width={1120}
+                height={630}
+                decoding="async"
+              />
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <figure className="hero-phone">
+        <div className="hero-phone__body">
+          <span className="hero-phone__island" aria-hidden="true" />
+          <img
+            src={HERO_MOBILE_SHOT}
+            alt="HELIX mobile app asking how it can help, with suggested actions"
+            width={400}
+            height={822}
+            decoding="async"
+          />
+        </div>
+      </figure>
+    </>
   );
 }
 
@@ -236,183 +278,15 @@ function VideoGallery({ sectionRef }: GalleryTrackProps) {
   );
 }
 
-type StoriesStackProps = {
-  sectionRef: React.RefObject<HTMLElement>;
-};
-
-function StoriesStack({ sectionRef }: StoriesStackProps) {
-  const [progress, setProgress] = useState(0);
-
-  useEffect(() => {
-    const section = sectionRef.current;
-    if (!section) return;
-
-    let frame = 0;
-    const update = () => {
-      frame = 0;
-      const verticalTravel = Math.max(1, section.offsetHeight - window.innerHeight);
-      const scrolled = Math.min(verticalTravel, Math.max(0, -section.getBoundingClientRect().top));
-      setProgress(scrolled / verticalTravel);
-    };
-    const scheduleUpdate = () => {
-      if (frame === 0) frame = window.requestAnimationFrame(update);
-    };
-
-    window.addEventListener('scroll', scheduleUpdate, { passive: true });
-    window.addEventListener('resize', scheduleUpdate);
-    scheduleUpdate();
-
-    return () => {
-      window.removeEventListener('scroll', scheduleUpdate);
-      window.removeEventListener('resize', scheduleUpdate);
-      if (frame !== 0) window.cancelAnimationFrame(frame);
-    };
-  }, [sectionRef]);
-
-  // 4 cards stack: Card 2 covers Card 1, Card 3 covers Card 2, Card 4 covers Card 3
-  const t2 = Math.min(1, Math.max(0, (progress - 0.03) / 0.28));
-  const card2Y = (1 - t2) * 105;
-
-  const t3 = Math.min(1, Math.max(0, (progress - 0.35) / 0.28));
-  const card3Y = (1 - t3) * 105;
-
-  const t4 = Math.min(1, Math.max(0, (progress - 0.67) / 0.28));
-  const card4Y = (1 - t4) * 105;
-
-  return (
-    <div className="scrolly-stories__stage">
-      <div className="scrolly-section-heading">
-        <p className="scrolly-eyebrow">More than a chat window</p>
-        <h2 id="scrolly-stories-title">Made for the flow of your desktop.</h2>
-        <p>Stay in one conversation as you move between what you see, what you say, and what you need done.</p>
-      </div>
-
-      <div className="scrolly-stack-viewport" role="region" aria-label="HELIX interactive desktop stories">
-        <div className="scrolly-stack-layer" style={{ zIndex: 1 }}>
-          <article className="scrolly-stack-card scrolly-stack-card--context">
-            <div className="scrolly-stack-card__copy">
-              <span className="scrolly-stack-card__number">01 / SCREEN CONTEXT</span>
-              <h3>Bring your screen into the conversation.</h3>
-              <p>When you ask, HELIX can use screen capture and OCR to help make sense of the work already in view.</p>
-              <span className="scrolly-pill">Context, when you need it</span>
-            </div>
-            <div className="scrolly-illustration scrolly-illustration--context" aria-hidden="true">
-              <div className="scrolly-card-image-wrap">
-                <img
-                  src={CARD_1_IMAGE}
-                  alt="HELIX active conversation preview"
-                  className="scrolly-card-image"
-                />
-              </div>
-            </div>
-          </article>
-        </div>
-
-        <div
-          className="scrolly-stack-layer"
-          style={{
-            zIndex: 2,
-            transform: `translate3d(0, ${card2Y}%, 0)`,
-          }}
-        >
-          <article className="scrolly-stack-card scrolly-stack-card--cli">
-            <div className="scrolly-stack-card__copy">
-              <span className="scrolly-stack-card__number">02 / CLI &amp; TERMINAL</span>
-              <h3>Use HELIX from your terminal.</h3>
-              <p>The CLI can connect to the local agent. Available commands and tools depend on configuration.</p>
-              <span className="scrolly-pill">CLI · Local agent · Configurable tools</span>
-            </div>
-            <div className="scrolly-illustration scrolly-illustration--cli" aria-hidden="true">
-              <div className="scrolly-card-image-wrap">
-                <img
-                  src={CARD_CLI_IMAGE}
-                  alt="HELIX interactive CLI terminal interface"
-                  className="scrolly-card-image"
-                />
-              </div>
-            </div>
-          </article>
-        </div>
-
-        <div
-          className="scrolly-stack-layer"
-          style={{
-            zIndex: 3,
-            transform: `translate3d(0, ${card3Y}%, 0)`,
-          }}
-        >
-          <article className="scrolly-stack-card scrolly-stack-card--voice">
-            <div className="scrolly-stack-card__copy">
-              <span className="scrolly-stack-card__number">03 / VOICE &amp; TASKS</span>
-              <h3>Talk naturally. Keep the work moving.</h3>
-              <p>Start with voice, then follow a task as it runs. HELIX brings the conversation and task manager into your desktop workflow.</p>
-              <span className="scrolly-pill">Voice · Tasks · Control</span>
-            </div>
-            <div className="scrolly-illustration scrolly-illustration--voice" aria-hidden="true">
-              <div className="scrolly-voice-panel">
-                <span className="scrolly-voice-panel__label">HELIX IS LISTENING</span>
-                <div className="scrolly-waveform">{Array.from({ length: 31 }, (_, index) => <i key={index} />)}</div>
-                <p>“Help me get started.”</p>
-                <span className="scrolly-voice-panel__state"><i /> Ready for your next request</span>
-              </div>
-            </div>
-          </article>
-        </div>
-
-        <div
-          className="scrolly-stack-layer"
-          style={{
-            zIndex: 4,
-            transform: `translate3d(0, ${card4Y}%, 0)`,
-          }}
-        >
-          <article className="scrolly-stack-card scrolly-stack-card--control">
-            <div className="scrolly-stack-card__copy">
-              <span className="scrolly-stack-card__number">04 / YOUR BOUNDARIES</span>
-              <h3>Keep your tools in your hands.</h3>
-              <p>HELIX uses configured providers. Confirmation requirements vary by tool and action.</p>
-              <span className="scrolly-pill">Configured by you · Confirmed by you</span>
-            </div>
-            <div className="scrolly-illustration scrolly-illustration--control" aria-hidden="true">
-              <div className="scrolly-control-panel">
-                <div className="scrolly-control-panel__heading">
-                  <span>CONTROL CENTER</span>
-                  <b>
-                    <svg viewBox="0 0 16 16" width="7" height="7" fill="currentColor" style={{ marginRight: 5 }}>
-                      <circle cx="8" cy="8" r="6" />
-                    </svg>
-                    Active
-                  </b>
-                </div>
-                <div className="scrolly-control-row"><span>Model providers</span><b>Configured only</b></div>
-                <div className="scrolly-control-row"><span>Computer tools</span><b>Policy checked</b></div>
-                <div className="scrolly-control-row"><span>Important changes</span><b>Needs your approval</b></div>
-                <div className="scrolly-control-panel__footer">
-                  <span>YOU STAY IN CONTROL</span>
-                  <i>
-                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                      <polyline points="20 6 9 17 4 12" />
-                    </svg>
-                  </i>
-                </div>
-              </div>
-            </div>
-          </article>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export const ScrollytellingLandingPage: React.FC = () => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
+  const [devices3d, setDevices3d] = useState(true);
   const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
   const navigate = useNavigate();
   const { user } = useAuth();
   const { access: adminAccess } = useAdminAccess(Boolean(user));
 
-  const storiesRef = useRef<HTMLElement>(null);
   const galleryRef = useRef<HTMLElement>(null);
   const menuToggleRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLElement>(null);
@@ -522,8 +396,7 @@ export const ScrollytellingLandingPage: React.FC = () => {
       <main>
         <section className="scrolly-hero" aria-labelledby="scrolly-hero-title">
           <div className="scrolly-hero__copy">
-            <p className="scrolly-eyebrow">Windows desktop agent · installers for Windows x64</p>
-            <h1 id="scrolly-hero-title">An AI that works<br /><span>where you do.</span></h1>
+            <h1 id="scrolly-hero-title">An AI that works <span>where you do.</span></h1>
             <p className="scrolly-hero__description">
               HELIX brings conversation and desktop tools together, with optional voice and screen context.
             </p>
@@ -551,34 +424,26 @@ export const ScrollytellingLandingPage: React.FC = () => {
             <div className="scrolly-editions-strip">
               <div className="scrolly-edition-chip">
                 <span className="scrolly-edition-chip__badge">NORMAL</span>
-                <span><strong>Electron</strong> · System Tray · Desktop tools & OCR</span>
+                <span><strong>Electron</strong> · Windows x64 · System Tray · Desktop tools & OCR</span>
               </div>
             </div>
           </div>
 
-          <div className="scrolly-browser-frame scrolly-hero__frame">
-            <div className="scrolly-browser-frame__bar">
-              <span className="scrolly-window-dots" aria-hidden="true"><i /><i /><i /></span>
-              <span>HELIX / DESKTOP PREVIEW</span>
-              <span className="scrolly-browser-frame__status">VIDEO PREVIEW</span>
-            </div>
-            <DemoVideo src={HERO_VIDEO} poster={HERO_POSTER} label="HELIX desktop conversation preview" preload="metadata" />
-          </div>
-          <div className="scrolly-hero__footnote">
-            <span>01 — A desktop-native assistant</span>
-            <a href="#story">
-              Scroll to explore
-              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ marginLeft: 6 }}>
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <polyline points="19 12 12 19 5 12" />
-              </svg>
-            </a>
+          <div className="scrolly-hero__devices">
+            {devices3d ? (
+              <Suspense fallback={null}>
+                <HeroDevices3D
+                  label="HELIX desktop app on a laptop and the HELIX mobile app on a phone. Drag, or use the arrow keys, to turn them."
+                  onUnavailable={() => setDevices3d(false)}
+                />
+              </Suspense>
+            ) : (
+              <CssDeviceMockup />
+            )}
           </div>
         </section>
 
-        <section className="scrolly-stories" id="story" ref={storiesRef} aria-labelledby="scrolly-stories-title">
-          <StoriesStack sectionRef={storiesRef} />
-        </section>
+        <PhoneTour />
 
         <section className="scrolly-gallery" id="showcase" ref={galleryRef} aria-label="HELIX video showcase">
           <VideoGallery sectionRef={galleryRef} />

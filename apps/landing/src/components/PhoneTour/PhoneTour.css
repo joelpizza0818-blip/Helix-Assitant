@@ -1,0 +1,354 @@
+/* Scroll-driven tour of the mobile chat screen: a sticky stage holds the copy
+   and the phone while the section's extra height drives the steps. */
+
+.phone-tour {
+  --tour-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  position: relative;
+  height: 540vh;
+}
+
+.phone-tour__stage {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  height: 100svh;
+  width: min(100%, 1260px);
+  margin: 0 auto;
+  padding: clamp(84px, 11vh, 120px) clamp(20px, 5vw, 80px) clamp(24px, 5vh, 48px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(24px, 5vw, 80px);
+  box-sizing: border-box;
+}
+
+.phone-tour__copy {
+  display: flex;
+  flex-direction: column;
+  max-width: 540px;
+}
+
+.phone-tour__copy h2 {
+  margin: 0 0 clamp(28px, 5vh, 48px);
+  font-size: clamp(2.3rem, 3.9vw, 3.7rem);
+  font-weight: 550;
+  letter-spacing: -0.04em;
+  line-height: 1.02;
+  text-wrap: balance;
+}
+
+/* Every panel sits in the same grid cell, so the panel keeps the height of the
+   longest one and nothing below it moves when the step changes. */
+.phone-tour__panel {
+  display: grid;
+}
+
+.phone-tour__panel > *,
+.phone-tour__steps > li {
+  grid-area: 1 / 1;
+}
+
+.phone-tour__intro,
+.phone-tour__steps > li {
+  opacity: 0;
+  transform: translateY(10px);
+  pointer-events: none;
+  transition:
+    opacity 180ms ease-out,
+    transform 180ms ease-out;
+}
+
+.phone-tour__intro.is-active,
+.phone-tour__steps > li.is-active {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+  transition:
+    opacity 320ms ease-out 120ms,
+    transform 480ms var(--tour-ease) 120ms;
+}
+
+.phone-tour__intro {
+  margin: 0;
+  color: var(--scrolly-muted, #a4a4a4);
+  font-size: clamp(1rem, 1.25vw, 1.12rem);
+  line-height: 1.6;
+}
+
+.phone-tour__steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+}
+
+.phone-tour__steps h3 {
+  margin: 0 0 12px;
+  font-size: clamp(1.5rem, 2.3vw, 2.1rem);
+  font-weight: 540;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+}
+
+.phone-tour__steps p {
+  margin: 0;
+  max-width: 36em;
+  color: var(--scrolly-muted, #a4a4a4);
+  font-size: clamp(0.95rem, 1.15vw, 1.05rem);
+  line-height: 1.6;
+}
+
+.phone-tour__progress {
+  margin-top: clamp(28px, 5vh, 44px);
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.phone-tour__segments {
+  flex: 1;
+  max-width: 300px;
+  display: flex;
+  gap: 6px;
+}
+
+.phone-tour__segments button {
+  position: relative;
+  flex: 1;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.phone-tour__segments button::before,
+.phone-tour__segments i {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 2px;
+}
+
+.phone-tour__segments button::before {
+  background: rgba(255, 255, 255, 0.16);
+  transition: background-color 160ms ease;
+}
+
+.phone-tour__segments button:hover::before {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+/* Written every scroll frame from script, so no transition. */
+.phone-tour__segments i {
+  display: block;
+  background: var(--scrolly-accent, #ff9f1c);
+  transform: scaleX(0);
+  transform-origin: left center;
+}
+
+.phone-tour__segments button:focus-visible {
+  outline: 2px solid var(--scrolly-accent, #ff9f1c);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.phone-tour__count {
+  min-width: 4.5em;
+  color: var(--scrolly-faint, #737373);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
+.phone-tour__device {
+  position: relative;
+  overflow: hidden; /* keeps the glow inside the faded edges */
+  width: 100%;
+  height: min(84vh, 800px);
+  height: min(84svh, 800px);
+  justify-self: center;
+}
+
+.phone-tour__device::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(80%, 520px);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(255, 159, 28, 0.13), rgba(255, 159, 28, 0.04) 60%, transparent);
+  pointer-events: none;
+}
+
+/* While a part is described the camera moves in, so the phone runs past the
+   frame: fade its edges into the page instead of cutting it off. A plain
+   overlay, not a mask, so the browser never re-masks the WebGL canvas. */
+.phone-tour__device::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    to bottom,
+    var(--scrolly-bg, #000),
+    transparent 7%,
+    transparent 93%,
+    var(--scrolly-bg, #000)
+  );
+  pointer-events: none;
+}
+
+.phone-tour-3d {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 600ms ease-out;
+}
+
+.phone-tour-3d.is-ready {
+  opacity: 1;
+}
+
+.phone-tour-3d__canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* Fallback when WebGL or the model is unavailable: the same screen in a flat frame. */
+.phone-tour-flat {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.phone-tour-flat__body {
+  height: 88%;
+  aspect-ratio: 734 / 1485;
+  padding: 10px;
+  box-sizing: border-box;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 46px;
+  background: #0b0b0b;
+  box-shadow:
+    inset 0 0 0 2px #1c1c1c,
+    0 40px 80px -30px rgba(0, 0, 0, 0.9);
+}
+
+.phone-tour-flat__screen {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 36px;
+  background: #121212;
+}
+
+.phone-tour-flat__screen img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.phone-tour-flat__spot {
+  position: absolute;
+  border: 2px solid var(--scrolly-accent, #ff9f1c);
+  border-radius: 14px;
+  box-shadow:
+    0 0 14px rgba(255, 159, 28, 0.45),
+    0 0 0 200vmax rgba(5, 5, 5, 0.66);
+  opacity: 0;
+  transition:
+    opacity 250ms ease-out,
+    left 500ms var(--tour-ease),
+    top 500ms var(--tour-ease),
+    width 500ms var(--tour-ease),
+    height 500ms var(--tour-ease);
+}
+
+.phone-tour-flat__spot.is-on {
+  opacity: 1;
+}
+
+@media (max-width: 860px) {
+  .phone-tour {
+    height: 480vh;
+  }
+
+  .phone-tour__stage {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+    padding: 80px 18px 18px;
+  }
+
+  .phone-tour__copy {
+    display: contents;
+  }
+
+  .phone-tour__copy h2 {
+    order: 0;
+    margin: 0;
+    font-size: clamp(1.75rem, 7.2vw, 2.6rem);
+    text-align: center;
+  }
+
+  .phone-tour__device {
+    order: 1;
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+  }
+
+  .phone-tour__panel {
+    order: 2;
+    width: min(100%, 460px);
+    margin: 0 auto;
+    text-align: center;
+  }
+
+  .phone-tour__progress {
+    order: 3;
+    width: min(100%, 460px);
+    margin: 0 auto;
+  }
+
+  .phone-tour__segments {
+    max-width: none;
+  }
+
+  .phone-tour__steps h3 {
+    margin-bottom: 6px;
+    font-size: clamp(1.2rem, 5vw, 1.5rem);
+  }
+
+  .phone-tour__steps p,
+  .phone-tour__intro {
+    font-size: 0.9rem;
+    line-height: 1.5;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phone-tour__intro,
+  .phone-tour__steps > li,
+  .phone-tour__intro.is-active,
+  .phone-tour__steps > li.is-active {
+    transform: none;
+    transition: opacity 120ms linear;
+  }
+
+  .phone-tour-3d,
+  .phone-tour-flat__spot {
+    transition: none;
+  }
+}
