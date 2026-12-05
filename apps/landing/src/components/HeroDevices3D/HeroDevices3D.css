@@ -1,0 +1,61 @@
+.hero-devices-3d {
+  position: absolute;
+  /* A little bleed so a device turned by hand is not clipped at the box edge. */
+  inset: -8% -6% -6% -10%;
+  opacity: 0;
+  transition: opacity 700ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.hero-devices-3d.is-ready {
+  opacity: 1;
+}
+
+.hero-devices-3d__canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: pan-y;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.hero-devices-3d__canvas.is-dragging {
+  cursor: grabbing;
+}
+
+.hero-devices-3d__canvas:focus-visible {
+  border-radius: 18px;
+  box-shadow: 0 0 0 2px var(--scrolly-accent, #ff9f1c);
+}
+
+.hero-devices-3d__hint {
+  position: absolute;
+  left: 50%;
+  bottom: 4%;
+  margin: 0;
+  padding: 7px 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  color: #b4b4b4;
+  background: rgba(14, 14, 14, 0.72);
+  font-size: 0.72rem;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
+  transition: opacity 400ms ease, transform 400ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.hero-devices-3d:not(.is-ready) .hero-devices-3d__hint,
+.hero-devices-3d__hint.is-hidden {
+  opacity: 0;
+  transform: translate(-50%, 6px);
+}
+
+.hero-devices-3d__hint svg {
+  color: var(--scrolly-accent, #ff9f1c);
+}
